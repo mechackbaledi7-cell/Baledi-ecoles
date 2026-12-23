@@ -1017,10 +1017,20 @@ function watchdogCheckDB(){
 const FIREBASE_URL = 'https://baledi-ecoles-default-rtdb.europe-west1.firebasedatabase.app';
 const CLE_API = 'AIzaSyD6cUI13bG-P8YjjuoGxsBDnXxVXFB4gAE';
 let _cloud=null, _charge=false, _vu={};
-const jetonLocal=()=>sessionStorage.getItem("BALEDI_JETON");
+const serie=()=>{ let s=localStorage.getItem("BALEDI_SERIE"); if(!s){ s=[...crypto.getRandomValues(new Uint8Array(3))].map(x=>"ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[x%32]).join(""); localStorage.setItem("BALEDI_SERIE",s); } return s; };
+const LIMITE=132*3600000;
+const hache=t=>{ let a=2166136261; for(let i=0;i<t.length;i++) a=Math.imul(a^t.charCodeAt(i),16777619); return t.length+":"+(a>>>0); };
+const lireCache=()=>{ try{ return JSON.parse(localStorage.getItem("BALEDI_HL"))||null; }catch(e){ return null; } };
+const garderVu=()=>{ const c=lireCache(); if(c) localStorage.setItem("BALEDI_VU_"+c.slug,JSON.stringify(_vu)); };
+function enAttente(){ const d=documents(); return Object.keys(d).filter(k=>_vu[k]!==hache(JSON.stringify(d[k]))).length+Object.keys(_vu).filter(k=>!(k in d)).length; }
+function bandeau(){ let b=document.getElementById("bAttente"); const n=_charge?enAttente():0;
+  if(!n&&navigator.onLine&&_serverOnline){ if(b) b.remove(); return; }
+  if(!b){ b=document.createElement("div"); b.id="bAttente"; b.style.cssText="position:fixed;top:0;left:0;right:0;z-index:60;background:#101B32;color:#fff;text-align:center;font-size:12px;padding:3px;pointer-events:none"; document.body.appendChild(b); }
+  b.textContent=(navigator.onLine&&_serverOnline?"":"Hors ligne · ")+(n?n+" en attente d'envoi":"tout est envoyé"); }
+const jetonLocal=()=>localStorage.getItem("BALEDI_JETON");
 async function appelAuth(url,corps){ const r=await fetch(url+"?key="+CLE_API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(corps)}); const j=await r.json(); if(!r.ok) throw new Error(j.error&&j.error.message||r.status); return j; }
 async function cloud(chemin,method,v){
-  if(!_cloud||Date.now()>_cloud.fin){ const j=await appelAuth("https://securetoken.googleapis.com/v1/token",{grant_type:"refresh_token",refresh_token:jetonLocal()}); _cloud={t:j.id_token,uid:j.user_id,fin:Date.now()+50*60000}; }
+  if(!_cloud||Date.now()>_cloud.fin){ const j=await appelAuth("https://securetoken.googleapis.com/v1/token",{grant_type:"refresh_token",refresh_token:jetonLocal()}); _cloud={..._cloud,t:j.id_token,uid:j.user_id,fin:Date.now()+50*60000}; }
   const r=await fetch(FIREBASE_URL+"/"+chemin+".json?auth="+_cloud.t,{method:method||"GET",cache:"no-store",body:v===undefined?undefined:JSON.stringify(v)});
   if(!r.ok){ const e=new Error("HTTP "+r.status); e.code=r.status; throw e; } return r.json();
 }
@@ -1095,6 +1105,9 @@ function documents(){
   (caisse||[]).forEach(c=>{ const id=c.uid||uid; d["caisse/"+cle(c.date+"_"+id)]={...c,uid:id,nom:c.caissier,caissier:id,statut:{"ouverte":"ouverte","clôturée":"cloturee","validée":"validee"}[c.statut]}; });
   const ev=localStorage.getItem(EVENTS_KEY); if(ev) d["calendrier/evenements"]={v:ev};
   const tr=localStorage.getItem(TRASH_KEY); if(tr) d["corbeille/liste"]={v:tr};
+  const role=(lireCache()||{}).role;
+  if(role!=="Administrateur"){ delete d["parametres/general"]; delete d["options/liste"]; for(const k in d) if(k.startsWith("frais/")) delete d[k];
+    if(!["Directeur","Gestionnaire"].includes(role)){ delete d["corbeille/liste"]; delete d["calendrier/evenements"]; } }
   return d;
 }
 async function loadAllFromServer(){
@@ -1111,21 +1124,23 @@ async function loadAllFromServer(){
   DB.settings.caisse=Object.values(r.caisse).map(c=>({...c,caissier:c.nom,statut:{ouverte:"ouverte",cloturee:"clôturée",validee:"validée"}[c.statut],fonds:c.fonds||{},dep:c.dep||{},compte:c.compte||{}}));
   [[EVENTS_KEY,(r.calendrier.evenements||{}).v],[TRASH_KEY,(r.corbeille.liste||{}).v]].forEach(([k,v])=>v?localStorage.setItem(k,v):localStorage.removeItem(k));
   localStorage.setItem(STORE,JSON.stringify(DB));
-  _vu={}; const d=documents(); for(const k in d) _vu[k]=JSON.stringify(d[k]);
-  _serverOnline=true; _charge=true;
+  _vu={}; const d=documents(); for(const k in d) _vu[k]=hache(JSON.stringify(d[k]));
+  garderVu(); _serverOnline=true; _charge=true;
 }
 async function syncAllToServer(){
   if(!_charge) return false;
   const base="ecoles/"+slugEcole()+"/data/", d=documents(); let refus=0, panne=0;
-  const envoi=async(k,v)=>{ try{ await cloud(base+k,v===undefined?"DELETE":"PUT",v); if(v===undefined) delete _vu[k]; else _vu[k]=JSON.stringify(v); }catch(e){ e.code===401?refus++:panne++; } };
-  const t=[]; for(const k in d) if(_vu[k]!==JSON.stringify(d[k])) t.push(envoi(k,d[k])); for(const k in _vu) if(!(k in d)) t.push(envoi(k));
-  await Promise.all(t); _serverOnline=!panne;
+  const envoi=async(k,v)=>{ try{ await cloud(base+k,v===undefined?"DELETE":"PUT",v); if(v===undefined) delete _vu[k]; else _vu[k]=hache(JSON.stringify(v)); }catch(e){ e.code===401?refus++:panne++; } };
+  const t=[]; for(const k in d) if(_vu[k]!==hache(JSON.stringify(d[k]))) t.push(envoi(k,d[k])); for(const k in _vu) if(!(k in d) && !/^(parametres|options|frais|calendrier)/.test(k)) t.push(envoi(k));
+  await Promise.all(t); _serverOnline=!panne; garderVu();
   if(refus) toast("⛔ "+refus+" modification(s) refusée(s) : droits insuffisants",true);
-  if(panne) toast("⚠️ Non envoyé : vérifiez Internet, puis enregistrez à nouveau",true);
+  bandeau();
   return !refus&&!panne;
 }
 let _enCours=Promise.resolve();
-function scheduleServerSync(){ clearTimeout(_syncTimer); _syncTimer=setTimeout(()=>{ _enCours=_enCours.then(syncAllToServer); },400); }
+setInterval(()=>{ if(_charge&&navigator.onLine&&enAttente()) scheduleServerSync(); bandeau(); },20000);
+window.addEventListener("offline",bandeau);
+function scheduleServerSync(){ bandeau(); clearTimeout(_syncTimer); _syncTimer=setTimeout(()=>{ _enCours=_enCours.then(syncAllToServer); },400); }
 window.addEventListener("online",scheduleServerSync);
 
 let DB = cloneDefault();
@@ -1679,7 +1694,7 @@ function paymentForm(id=null){
     const fmt = DB.settings.receiptFormat||"REÇU N° {N}";
     const me = window.BALEDI_AUTH && window.BALEDI_AUTH.current ? window.BALEDI_AUTH.current() : null;
     const receivedBy = me ? (me.name || me.username) : "—";
-    function nextReceipt(){ const n = String(DB.receipt++).padStart(6,"0"); return fmt.replace("{N}", n) }
+    function nextReceipt(){ const n = String(DB.receipt++).padStart(6,"0"); return fmt.replace("{N}", n)+"-"+serie() }
     const base = {studentId:f.studentId, studentName:nameOf(s), section:s.section, classe:s.classe, option:s.option||"", amount, currency:f.currency, date:f.date, mode:f.mode, obs:f.obs, rate, receivedBy};
     if(id){
       let type = f.type, month = "";
@@ -3774,7 +3789,7 @@ async function saveAuthUser(e, id){
       if(id!=="admin"){ x.role = String(f.get("role")); x.active = f.get("active")==="true" }
       if(password) x.password = await hashPwd(password);
       if(perms) x.perms = perms; else delete x.perms;
-      if(id===window.BALEDI_AUTH.current()?.id && !x.active){ sessionStorage.removeItem("BALEDI_SESSION_V55"); location.reload(); return }
+      if(id===window.BALEDI_AUTH.current()?.id && !x.active){ localStorage.removeItem("BALEDI_SESSION_V55"); location.reload(); return }
       audit("Modif utilisateur : "+username);
     } else {
       const hashed = await hashPwd(password);
@@ -3996,7 +4011,7 @@ function init(){
       if (abonnementInfo) mettreAJourInfosAbonnement(abonnementInfo.statut, abonnementInfo.dateFin, abonnementInfo.supportPhone);
 
     $("logoutBtn").onclick = () => {
-      if(confirm("Se déconnecter ?")){ audit("Déconnexion"); sessionStorage.removeItem("BALEDI_SESSION_V55"); location.reload() }
+      if(confirm("Se déconnecter ?")){ audit("Déconnexion"); localStorage.removeItem("BALEDI_SESSION_V55"); location.reload() }
     };
 
     $("settingsForm").onsubmit = e => {
@@ -4104,19 +4119,19 @@ function closeGlobalSearch(){
   }
   function session(){
     try{
-      const s = JSON.parse(sessionStorage.getItem(SESSION_KEY)||"null");
+      const s = JSON.parse(localStorage.getItem(SESSION_KEY)||"null");
       if(!s) return null;
-      if(Date.now()-(s.at||0) > 8*60*60*1000){ sessionStorage.removeItem(SESSION_KEY); return null }
+      if(Date.now()-(s.at||0) > 132*3600000){ localStorage.removeItem(SESSION_KEY); return null }
       return s;
     }catch(e){ return null }
   }
   function currentUser(){ const s = session(); if(!s) return null; const u = authLoad().find(x=>x.id===s.id && x.active); return u||null }
   function touchSession(){
     try{
-      const s = JSON.parse(sessionStorage.getItem(SESSION_KEY)||"null"); if(!s) return;
+      const s = JSON.parse(localStorage.getItem(SESSION_KEY)||"null"); if(!s) return;
       const now = Date.now();
       if(now - (s.refreshAt||0) < 30000) return;
-      s.at = now; s.refreshAt = now; sessionStorage.setItem(SESSION_KEY, JSON.stringify(s));
+      s.at = now; s.refreshAt = now; localStorage.setItem(SESSION_KEY, JSON.stringify(s));
     }catch(e){}
   }
   function logAction(action){
@@ -4135,8 +4150,8 @@ function closeGlobalSearch(){
       e.preventDefault(); const msg=$("loginMsg"); msg.textContent="Connexion…";
       try{
         const j=await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword",{email:$("loginUser").value.trim(),password:$("loginPass").value,returnSecureToken:true});
-        sessionStorage.setItem("BALEDI_JETON",j.refreshToken);
-        sessionStorage.setItem(SESSION_KEY, JSON.stringify({id:j.localId, at:Date.now(), refreshAt:Date.now()}));
+        localStorage.setItem("BALEDI_JETON",j.refreshToken);
+        localStorage.setItem(SESSION_KEY, JSON.stringify({id:j.localId, at:Date.now(), refreshAt:Date.now()}));
         location.reload();
       }catch(err){ msg.textContent="Connexion impossible ("+err.message+")"; }
     }); }
@@ -4193,32 +4208,51 @@ function afficherBlocageLicence(titre, message){
       </section>
     </main>`;
 }
+function chargerLocal(c){
+  _cloud=_cloud||{uid:c.uid,fin:0}; _cloud.nomEcole=c.nom;
+  const brut=localStorage.getItem(STORE); DB=normalizeDB(JSON.parse(brut||"null")); watchdogCheckDB();
+  try{ _vu=brut?JSON.parse(localStorage.getItem("BALEDI_VU_"+c.slug))||{}:{}; }catch(e){ _vu={}; }
+  _charge=true;
+}
 async function verifierLicenceCommerciale(){
   const s=slugEcole();
   if(!s){ afficherBlocageLicence("Lien d'établissement invalide","Ouvrez l'établissement avec le lien fourni par BALEDI SUPER ADMIN."); return false; }
-  if(!jetonLocal()||!sessionStorage.getItem("BALEDI_SESSION_V55")){ window.BALEDI_AUTH.showLogin(); return false; }
+  if(!jetonLocal()||!localStorage.getItem("BALEDI_SESSION_V55")){ window.BALEDI_AUTH.showLogin(); return false; }
+  let c=lireCache(); const moi=(JSON.parse(localStorage.getItem("BALEDI_SESSION_V55"))||{}).id;
+  if(c&&(c.slug!==s||c.uid!==moi)) c=null;
   try{
     let lien=null; try{ await cloud("ecoles/"+s+"/info"); lien=true; }catch(e){ if(e.code!==401) throw e; }
     const uid=_cloud.uid, m=lien&&await cloud("ecoles/"+s+"/membres/"+uid);
-    if(!m||!m.actif){ sessionStorage.removeItem("BALEDI_JETON"); afficherBlocageLicence("Accès non autorisé","Ce compte n'appartient pas à cet établissement."); return false; }
+    if(!m||!m.actif){ localStorage.removeItem("BALEDI_JETON"); afficherBlocageLicence("Accès non autorisé","Ce compte n'appartient pas à cet établissement."); return false; }
     const info=await cloud("ecoles/"+s+"/info");
     if(info.actif!==true){ afficherBlocageLicence("Accès suspendu","Votre établissement a été suspendu par l'administrateur BALEDI."); return false; }
     _cloud.nomEcole=info.nom;
+    // envoyer d'abord les saisies faites hors ligne sur ce compte
+    const avant=localStorage.getItem("BALEDI_HL_DERNIER"); localStorage.setItem("BALEDI_HL",JSON.stringify({slug:s,uid,role:m.role,nom:info.nom,vu:Date.now()}));
+    if(avant===s+"/"+uid){ chargerLocal(lireCache()); if(enAttente()){ await syncAllToServer(); if(!_serverOnline) throw new Error("envoi impossible"); } _charge=false; }
+    localStorage.setItem("BALEDI_HL_DERNIER",s+"/"+uid);
     localStorage.setItem(AUTH_KEY,JSON.stringify([{id:uid,username:m.email||m.nom,name:m.nom||m.role,role:m.role,active:true,password:"cloud"}]));
     return true;
-  }catch(e){ afficherBlocageLicence("Vérification de licence impossible","Vérifiez la connexion Internet puis rouvrez l'application. ("+e.message+")"); return false; }
+  }catch(e){
+    const reseau=e instanceof TypeError||!navigator.onLine||/envoi impossible/.test(e.message);
+    if(reseau&&c){ const ecart=Date.now()-c.vu;
+      if(ecart>=-3600000&&ecart<=LIMITE) return "hors-ligne";
+      afficherBlocageLicence("Vérification de licence impossible","Plus de 5 jours et 12 h sans connexion. Connectez-vous à Internet : vos saisies sont conservées."); return false; }
+    afficherBlocageLicence("Vérification de licence impossible","Vérifiez la connexion Internet puis rouvrez l'application. ("+e.message+")"); return false; }
 }
 async function surveillerLicenceCommerciale(){
-  try{ const i=await cloud("ecoles/"+slugEcole()+"/info"); if(i.actif!==true) afficherBlocageLicence("Accès suspendu","Votre établissement a été suspendu par l'administrateur BALEDI."); }catch(e){}
+  try{ const i=await cloud("ecoles/"+slugEcole()+"/info"); const c=lireCache(); if(c){ c.vu=Date.now(); localStorage.setItem("BALEDI_HL",JSON.stringify(c)); } if(i.actif!==true) afficherBlocageLicence("Accès suspendu","Votre établissement a été suspendu par l'administrateur BALEDI."); }catch(e){}
 }
 
 window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
   await new Promise(ok=>document.readyState==="loading"?document.addEventListener("DOMContentLoaded",ok):ok());
-  if(!await verifierLicenceCommerciale()) return;
-  try{ await loadAllFromServer(); }catch(e){ afficherBlocageLicence("Vérification de licence impossible","Chargement des données impossible. ("+e.message+")"); return; }
+  const etat=await verifierLicenceCommerciale(); if(!etat) return;
+  try{ if(etat==="hors-ligne"){ chargerLocal(lireCache()); _serverOnline=false; } else await loadAllFromServer(); }catch(e){ afficherBlocageLicence("Vérification de licence impossible","Chargement des données impossible. ("+e.message+")"); return; }
   init();
   applyAccessAndRefresh();
   setInterval(surveillerLicenceCommerciale, 60000);
+  setInterval(()=>{ const c=lireCache(); if(c&&Date.now()-c.vu>LIMITE) location.reload(); }, 600000);
+  bandeau();
   document.addEventListener("visibilitychange", () => {
     if(document.visibilityState === "visible") surveillerLicenceCommerciale();
   });
@@ -4949,6 +4983,49 @@ function suivre(){
 }
 var sv=window.save; window.save=function(){ suivre(); return sv.apply(this,arguments); };
 var rp=window.renderPage; window.renderPage=function(){ DB.students.forEach(function(s){ if(!s._cl) s._cl=[s.section,s.classe,s.option||""].join("|"); }); return rp.apply(this,arguments); };
+})();
+</script>
+<script>
+/* BALEDI : utilisateurs de l'école et mot de passe oublié */
+window.afficherAideMotDePasse=async function(e){
+  e&&e.preventDefault(); const c=document.getElementById("loginUser").value.trim(), m=document.getElementById("loginMsg");
+  if(!c){ m.textContent="Écrivez votre e-mail, puis touchez à nouveau « Mot de passe oublié »."; return; }
+  try{ await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode",{requestType:"PASSWORD_RESET",email:c}); m.textContent="Si ce compte existe, un e-mail a été envoyé (voir aussi Spam)."; }
+  catch(x){ m.textContent="Envoi impossible ("+x.message+")"; }
+};
+(function(){
+var ROLES=["Directeur","Gestionnaire","Comptable","Secrétaire","Surveillant","Administrateur"], box=document.createElement("div"); box.className="panel"; box.style.marginBottom="16px";
+var sec=document.getElementById("admin"); if(!sec) return; sec.insertBefore(box,sec.firstChild);
+var chemin=function(){ return "ecoles/"+slugEcole()+"/membres"; };
+async function liste(){
+  var u=window.BALEDI_AUTH.current(); box.style.display=u&&u.role==="Administrateur"?"":"none"; if(box.style.display) return;
+  var h='<h3>Utilisateurs de l’école</h3><input id="uNom" placeholder="Nom complet" style="width:100%;margin:4px 0"><input id="uMail" type="email" placeholder="Adresse e-mail" style="width:100%;margin:4px 0"><select id="uRole" style="width:100%;margin:4px 0">'+ROLES.map(function(r){return "<option>"+r+"</option>";}).join("")+'</select><button class="btn" data-a="add">Ajouter</button><div id="uListe">';
+  try{ var m=await cloud(chemin())||{}; Object.keys(m).forEach(function(id){ var x=m[id];
+    h+='<p><b>'+esc(x.nom||"")+"</b> · "+esc(x.role)+"<br>"+esc(x.email||"")+(x.actif?"":" (désactivé)")+(id===u.id?"":' <button class="btn light" data-a="etat" data-id="'+id+'" data-v="'+(x.actif?0:1)+'">'+(x.actif?"Désactiver":"Réactiver")+"</button>")+"</p>"; }); }
+  catch(e){ h+="<p>Liste disponible avec Internet.</p>"; }
+  box.innerHTML=h+"</div>";
+}
+box.onclick=async function(e){
+  var a=e.target.getAttribute("data-a"); if(!a) return;
+  if(!navigator.onLine) return toast("Internet est nécessaire",true);
+  try{
+    if(a==="etat"){ await cloud(chemin()+"/"+e.target.getAttribute("data-id")+"/actif","PUT",e.target.getAttribute("data-v")==="1"); }
+    else {
+      var nom=document.getElementById("uNom").value.trim(), email=document.getElementById("uMail").value.trim().toLowerCase(), role=document.getElementById("uRole").value;
+      if(!nom||!/^\S+@\S+\.\S+$/.test(email)) return toast("Nom et e-mail valides requis",true);
+      e.target.disabled=true;
+      var mdp=[...crypto.getRandomValues(new Uint8Array(18))].map(function(x){return (x%36).toString(36);}).join("");
+      var n=await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:signUp",{email:email,password:mdp,returnSecureToken:true});
+      try{ await cloud(chemin()+"/"+n.localId,"PUT",{role:role,actif:true,email:email,nom:nom}); await cloud("utilisateurs/"+n.localId,"PUT",{ecole:slugEcole()}); }
+      catch(x){ await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:delete",{idToken:n.idToken}); throw x; }
+      await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode",{requestType:"PASSWORD_RESET",email:email});
+      toast("Ajouté : un e-mail a été envoyé");
+    }
+    liste();
+  }catch(x){ e.target.disabled=false; toast(x.message==="EMAIL_EXISTS"?"Cet e-mail a déjà un compte":"Échec : "+x.message,true); }
+};
+var av=window.renderPage; window.renderPage=function(id){ var r=av.apply(this,arguments); if(id==="admin") liste(); return r; };
+document.addEventListener("click",function(e){ if(e.target.closest('[data-page="admin"]')) liste(); });
 })();
 </script>
 </body>
