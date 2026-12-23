@@ -334,7 +334,37 @@ h1,h2,h3,.brand-name,.top-brand,.stat-value{font-family:'Manrope','Inter',system
 .btn.purple{background:#101B32;color:#fff}
 body.dark{--bg:#101B32}
 </style>
-<style>.login-card{text-align:center}.login-card label{text-align:left}.login-brand{margin:0 auto 14px;width:80px;height:80px}</style></head>
+<style>.login-card{text-align:center}.login-card label{text-align:left}.login-brand{margin:0 auto 14px;width:80px;height:80px}</style><style id="ecrans">
+.main,.page,.panel,.modal,.modal-body,.modal-body *{min-width:0}
+.panel{overflow-x:auto}
+img,select,input,textarea{max-width:100%}
+.modal{max-width:100%}
+.modal-body form,.modal-body .form-grid>*{max-width:100%}
+.fee-table,.fee-table tbody{display:block;width:100%}
+.fee-table thead{display:none}
+.fee-table tbody{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:12px;margin-bottom:16px}
+.fee-table tr{display:grid;grid-template-columns:1fr 1fr;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px}
+.fee-table td{display:block;border:0!important;padding:0!important;min-width:0;text-align:left}
+.fee-table td input,.fee-table td select{width:100%;padding:8px}
+.fee-table td:nth-child(n+3)::before{display:block;font-size:11px;font-weight:700;opacity:.7}
+.fee-table td:nth-child(3)::before{content:"Minerval / mois"}.fee-table td:nth-child(4)::before{content:"Devise"}
+.fee-table td:nth-child(5)::before{content:"Tranche 1"}.fee-table td:nth-child(6)::before{content:"Tranche 2"}.fee-table td:nth-child(7)::before{content:"Devise État"}
+.month-grid,.modal .month-grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
+.month-opt input{width:18px!important;height:18px;flex:none;padding:0}
+.month-opt.paye{background:#dcfce7;border-color:#16a34a;cursor:default}
+.month-opt small{display:block;font-weight:700}
+@media(min-width:1024px){
+ .drawer{transform:none!important;width:260px}.drawer-back,#menu{display:none!important}
+ .app{padding-left:260px}.modal-back{z-index:80}}
+@media(min-width:1900px){body{zoom:1.2}}
+@media(min-width:2800px){body{zoom:1.8}}
+@media(min-width:1024px){#cRappel{left:272px!important}}
+#finance>*,#finance .two>*,#finance .stats>*{min-width:0;max-width:100%}
+#finance{overflow-x:auto}
+@media(max-width:900px){#finance .two,#finance .stats{grid-template-columns:minmax(0,1fr)}}
+@media print{.app{padding-left:0}}
+</style>
+</head>
 <body>
 <div class="app">
   <header class="topbar">
@@ -1676,7 +1706,7 @@ function paymentForm(id=null){
     $("otherTypeField").style.display = (type==="Autres frais")?"":"none";
     if(id) return;
     const s = DB.students.find(x=>String(x.id)===String(studentSel.value)); if(!s) return;
-    const coches = [...document.querySelectorAll("#monthGrid input:checked")].map(x=>x.value);
+    const coches = [...document.querySelectorAll("#monthGrid input:checked:not(:disabled)")].map(x=>x.value);
     const f = type===TYPE_MINERVAL ? feeFor(s, coches[0]||currentSchoolMonth()) : getFee(s.section, s.classe, s.option);
     if(type===TYPE_MINERVAL){ if(f.minerval>0) $("payAmount").value=f.minerval; $("payCurrency").value=f.currency; }
     else if(type===TYPE_ETAT_1){ if(f.etat1>0) $("payAmount").value=f.etat1; $("payCurrency").value=f.etatCurrency; }
@@ -1688,7 +1718,7 @@ function paymentForm(id=null){
     const f = Object.fromEntries(new FormData(e.target));
     const s = DB.students.find(x=>String(x.id)===String(f.studentId)); if(!s) return toast("Introuvable", true);
     const amount = Number(f.amount)||0;
-    if(!id && f.type===TYPE_MINERVAL){ const prix=new Set([...document.querySelectorAll("#monthGrid input:checked")].map(x=>{const q=feeFor(s,x.value); return q.minerval+" "+q.currency;}));
+    if(!id && f.type===TYPE_MINERVAL){ const prix=new Set([...document.querySelectorAll("#monthGrid input:checked:not(:disabled)")].map(x=>{const q=feeFor(s,x.value); return q.minerval+" "+q.currency;}));
       if(prix.size>1) return toast("Ces mois ont des prix différents : payez-les séparément", true); }
     const rate = id ? (Number(p.rate)||Number(DB.settings.rate)||2850) : (Number(DB.settings.rate)||2850);
     const fmt = DB.settings.receiptFormat||"REÇU N° {N}";
@@ -1699,12 +1729,12 @@ function paymentForm(id=null){
     if(id){
       let type = f.type, month = "";
       if(type==="Autres frais") type = f.otherType||"Autres frais";
-      if(type===TYPE_MINERVAL){ const m = Array.from(document.querySelectorAll('#monthGrid input:checked')).map(x=>x.value); month = m[0]||""; if(!month) return toast("Mois requis", true) }
+      if(type===TYPE_MINERVAL){ const m = Array.from(document.querySelectorAll('#monthGrid input:checked:not(:disabled)')).map(x=>x.value); month = m[0]||""; if(!month) return toast("Mois requis", true) }
       Object.assign(p, {...base, type, month}); audit("Modif paiement : "+p.receipt);
       closeModal(); save(); toast("Modifié"); return;
     }
     if(f.type===TYPE_MINERVAL){
-      const months = Array.from(document.querySelectorAll('#monthGrid input:checked')).map(x=>x.value);
+      const months = Array.from(document.querySelectorAll('#monthGrid input:checked:not(:disabled)')).map(x=>x.value);
       if(!months.length) return toast("Cochez au moins un mois", true);
       const already = months.filter(m=>isMinervalPaid(f.studentId, m));
       if(already.length && !confirm(`⚠️ ${already.length} mois déjà payés :\n${already.join(", ")}\n\nContinuer ?`)) return;
@@ -3151,7 +3181,7 @@ function renderFees(){
           DB.options.forEach(o=>{
             const key = sec+"|"+c+"|"+o; const f = getFee(sec, c, o);
             html += `<tr data-key="${escAttr(key)}">
-              <td rowspan="${DB.options.length+1}" style="vertical-align:middle"><b>${esc(c)}</b></td>
+              <td><b>${esc(c)}</b></td>
               <td><span class="badge purple">${esc(o)}</span></td>
               <td><input type="number" min="0" step="0.01" class="fee-minerval" value="${f.minerval||0}" ${canEdit?"":"disabled"}></td>
               <td><select class="fee-cur" ${canEdit?"":"disabled"}><option ${f.currency!=="CDF"?"selected":""}>USD</option><option ${f.currency==="CDF"?"selected":""}>CDF</option></select></td>
@@ -3161,7 +3191,7 @@ function renderFees(){
           });
           const keyDef = sec+"|"+c; const fDef = getFee(sec, c, "");
           html += `<tr data-key="${escAttr(keyDef)}">
-            <td><span class="badge warn">Non spécifiée</span></td>
+            <td><b>${esc(c)}</b></td><td><span class="badge warn">Non spécifiée</span></td>
             <td><input type="number" min="0" step="0.01" class="fee-minerval" value="${fDef.minerval||0}" ${canEdit?"":"disabled"}></td>
             <td><select class="fee-cur" ${canEdit?"":"disabled"}><option ${fDef.currency!=="CDF"?"selected":""}>USD</option><option ${fDef.currency==="CDF"?"selected":""}>CDF</option></select></td>
             <td><input type="number" min="0" step="0.01" class="fee-etat1" value="${fDef.etat1||0}" ${canEdit?"":"disabled"}></td>
@@ -5026,6 +5056,35 @@ box.onclick=async function(e){
 };
 var av=window.renderPage; window.renderPage=function(id){ var r=av.apply(this,arguments); if(id==="admin") liste(); return r; };
 document.addEventListener("click",function(e){ if(e.target.closest('[data-page="admin"]')) liste(); });
+})();
+</script>
+<script>
+/* BALEDI : mois déjà payés cochés et bloqués dans un nouveau paiement */
+(function(){
+function marquer(){
+  var g=document.getElementById("monthGrid"), s=document.getElementById("payStudent"); if(!g||!s) return;
+  var boites=[].slice.call(g.querySelectorAll("input"));
+  if(!g.dataset.mode) g.dataset.mode=boites.some(function(i){return i.defaultChecked;})?"modif":"nouveau";
+  if(g.dataset.mode==="modif") return;
+  var el=eleveDe(s.value);
+  boites.forEach(function(i){
+    var l=i.closest("label"), note=l.querySelector("small"); if(note) note.remove();
+    if(i.dataset.paye){ i.checked=false; i.disabled=false; delete i.dataset.paye; l.classList.remove("paye"); }
+    if(!el) return;
+    var verse=paiementsDe(el.id).some(function(p){return p.type===TYPE_MINERVAL&&p.month===i.value;});
+    if(!verse) return;
+    var f=feeFor(el,i.value), n=document.createElement("small");
+    if(isMinervalPaid(el.id,i.value)){ i.checked=true; i.disabled=true; i.dataset.paye="1"; l.classList.add("paye"); n.textContent="Payé ✓"; }
+    else n.textContent="Reste "+money(resteMinerval(el,i.value))+" "+f.currency;
+    l.appendChild(n);
+  });
+}
+/* les cases « payé » ne doivent pas compter dans le nouveau paiement */
+document.addEventListener("submit",function(e){ if(e.target.id!=="paymentForm") return;
+  var b=[].slice.call(e.target.querySelectorAll("#monthGrid input[data-paye]")); b.forEach(function(i){i.checked=false;});
+  setTimeout(function(){ b.forEach(function(i){ if(i.isConnected) i.checked=true; }); },0); },true);
+document.addEventListener("change",function(e){ if(e.target.id==="payStudent"||e.target.id==="payType") setTimeout(marquer,0); });
+var m=document.getElementById("modalBody"); if(m) new MutationObserver(marquer).observe(m,{childList:true});
 })();
 </script>
 </body>
