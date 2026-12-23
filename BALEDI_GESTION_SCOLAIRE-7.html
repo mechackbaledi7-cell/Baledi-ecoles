@@ -467,7 +467,7 @@ img,select,input,textarea{max-width:100%}
         </div>
       </div>
       <div class="panel">
-        <div class="notice" style="margin-bottom:18px"><b>Minerval</b> mensuel. <b>Frais État</b> : 2 tranches. 💾 Sauvegarde auto 0,6 s.</div>
+        <div class="notice" style="margin-bottom:18px"><b>Minerval</b> mensuel. <b>Frais État</b> : 2 tranches. Touchez <b>Enregistrer</b> pour appliquer vos changements.</div>
         <form id="feesForm"><div id="feesContainer"></div></form>
       </div>
     </section>
@@ -5085,6 +5085,74 @@ document.addEventListener("submit",function(e){ if(e.target.id!=="paymentForm") 
   setTimeout(function(){ b.forEach(function(i){ if(i.isConnected) i.checked=true; }); },0); },true);
 document.addEventListener("change",function(e){ if(e.target.id==="payStudent"||e.target.id==="payType") setTimeout(marquer,0); });
 var m=document.getElementById("modalBody"); if(m) new MutationObserver(marquer).observe(m,{childList:true});
+})();
+</script>
+<style>#frBar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}#frRapide summary{cursor:pointer;font-weight:700}#frRapide select,#frRapide input{padding:8px;border:1px solid var(--line);border-radius:8px}.frL{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:6px;padding:8px 0;border-bottom:1px solid var(--line)}.frL b{align-self:center}.frL input{width:100%}</style>
+<script>
+/* BALEDI : frais rapides, filtre par section, reçu WhatsApp */
+(function(){
+var cont=document.getElementById("feesContainer"), form=document.getElementById("feesForm"), filtre="Toutes";
+if(cont&&form){
+  var bar=document.createElement("div"); bar.id="frBar";
+  var box=document.createElement("details"); box.id="frRapide"; box.style.marginBottom="14px";
+  form.parentNode.insertBefore(bar,form); form.parentNode.insertBefore(box,form);
+  box.innerHTML='<summary>⚡ Frais rapides</summary><p>Une case vide ne change rien.</p><select id="frSec"></select> <select id="frOpt"></select> <select id="frCopie"></select><div id="frLignes"></div><p><input id="frPlus" type="number" placeholder="Augmenter de…"> <button type="button" class="btn light" data-a="plus">Augmenter le minerval</button></p><button type="button" class="btn" data-a="ok">Vérifier et enregistrer</button>';
+  var $f=function(id){return document.getElementById(id);};
+  var cle=function(c,o){ var s=$f("frSec").value; return s+"|"+c+(s==="Secondaire"&&isClassWithOption(s,c)&&o?"|"+o:""); };
+  var classes=function(){ var s=$f("frSec").value, o=$f("frOpt").value; return CLASSES[s].filter(function(c){ return s!=="Secondaire"||(o?isClassWithOption(s,c):!isClassWithOption(s,c)); }); };
+  var opts=function(l){ return l.map(function(x){return '<option value="'+escAttr(x[0])+'">'+esc(x[1])+"</option>";}).join(""); };
+  var lignes=function(){
+    var sec=$f("frSec").value, o=$f("frOpt").value;
+    $f("frOpt").style.display=sec==="Secondaire"?"":"none"; $f("frCopie").style.display=sec==="Secondaire"&&o?"":"none";
+    $f("frCopie").innerHTML=opts([["","Copier depuis…"]].concat(DB.options.filter(function(x){return x!==o;}).map(function(x){return [x,x];})));
+    $f("frLignes").innerHTML=classes().map(function(c){ var f=getFee(sec,c,o);
+      var i=function(k,n){ return '<label>'+n+'<input type="number" min="0" data-k="'+k+'" placeholder="'+(f[k]||0)+'"></label>'; };
+      return '<div class="frL" data-c="'+escAttr(c)+'"><b>'+esc(c)+"</b>"+i("minerval","Minerval ("+f.currency+")")+i("etat1","Tranche 1 ("+f.etatCurrency+")")+i("etat2","Tranche 2")+"</div>"; }).join("");
+  };
+  var init=function(){
+    box.style.display=can("fees_edit")?"":"none";
+    bar.innerHTML=["Toutes"].concat(SECTIONS).map(function(s){return '<button type="button" class="btn'+(s===filtre?"":" light")+'" data-f="'+s+'">'+s+"</button>";}).join("");
+    var sec=$f("frSec").value||SECTIONS[0], o=$f("frOpt").value;
+    $f("frSec").innerHTML=opts(SECTIONS.map(function(s){return [s,s];})); $f("frSec").value=sec;
+    $f("frOpt").innerHTML=opts(DB.options.map(function(x){return [x,x];}).concat([["","Sans option (7ème, 8ème)"]])); if(o||sec==="Secondaire") $f("frOpt").value=o;
+    lignes();
+    [].forEach.call(cont.querySelectorAll(".sec-title"),function(t){ var v=filtre==="Toutes"||t.textContent===filtre?"":"none"; t.style.display=v; if(t.nextElementSibling) t.nextElementSibling.style.display=v; });
+  };
+  new MutationObserver(init).observe(cont,{childList:true});
+  bar.onclick=function(e){ var s=e.target.getAttribute("data-f"); if(s){ filtre=s; init(); } };
+  box.onchange=function(e){
+    if(e.target.id==="frSec"||e.target.id==="frOpt") lignes();
+    if(e.target.id==="frCopie"&&e.target.value){ var src=e.target.value;
+      [].forEach.call($f("frLignes").children,function(l){ var f=getFee("Secondaire",l.getAttribute("data-c"),src); [].forEach.call(l.querySelectorAll("input"),function(i){ i.value=f[i.getAttribute("data-k")]||""; }); }); }
+  };
+  box.onclick=function(e){
+    var a=e.target.getAttribute("data-a"); if(!a||!can("fees_edit")) return;
+    if(a==="plus"){ var p=Number($f("frPlus").value); if(!p) return;
+      [].forEach.call($f("frLignes").querySelectorAll('[data-k="minerval"]'),function(i){ var base=i.value!==""?Number(i.value):Number(i.placeholder); if(base>0) i.value=Math.max(0,base+p); }); return; }
+    var resume=[], maj=[], o=$f("frOpt").value, noms={minerval:"minerval",etat1:"tranche 1",etat2:"tranche 2"};
+    [].forEach.call($f("frLignes").children,function(l){ var c=l.getAttribute("data-c"), tr=[].find.call(cont.querySelectorAll("tr[data-key]"),function(r){return r.dataset.key===cle(c,o);});
+      [].forEach.call(l.querySelectorAll("input"),function(i){ var k=i.getAttribute("data-k"); if(tr&&i.value!==""&&Number(i.value)>=0&&Number(i.value)!==Number(i.placeholder)){ resume.push(c+" "+o+" · "+noms[k]+" : "+i.placeholder+" → "+i.value); maj.push([tr.querySelector(".fee-"+k),i.value]); } }); });
+    if(!maj.length) return toast("Aucun changement",true);
+    if(!confirm("Appliquer ?\n\n"+resume.join("\n"))) return;
+    maj.forEach(function(m){ m[0].value=m[1]; }); saveFees(); renderFees();
+  };
+  if(cont.children.length) init();
+}
+var recu=window.paymentReceipt;
+window.paymentReceipt=function(id){
+  recu.apply(this,arguments);
+  var p=DB.payments.find(function(x){return String(x.id)===String(id);}), zone=document.querySelector("#modalBody .modal-actions"); if(!p||!zone) return;
+  var s=eleveDe(p.studentId)||{}, b=document.createElement("button"); b.type="button"; b.className="btn"; b.style.background="#16a34a"; b.textContent="💬 Envoyer par WhatsApp";
+  b.onclick=function(){
+    var n=String(s.tel||"").replace(/\D/g,"").replace(/^00/,""); if(n.length===10&&n[0]==="0") n="243"+n.slice(1); else if(n.length===9) n="243"+n;
+    if(n.length<11) return toast("Numéro du parent absent ou incomplet",true);
+    var t=[DB.settings.school,"Reçu "+(p.receipt||""),"Élève : "+nameOf(s),p.type+(p.month?" · "+p.month:""),"Montant payé : "+money(p.amount)+" "+(p.currency||"USD"),"Date : "+String(p.date||"").split("-").reverse().join("/")];
+    if(p.type===TYPE_MINERVAL) t.push("Reste pour ce mois : "+money(resteMinerval(s,p.month))+" "+feeFor(s,p.month).currency);
+    t.push("Merci.");
+    window.open("https://wa.me/"+n+"?text="+encodeURIComponent(t.join("\n")),"_blank");
+  };
+  zone.appendChild(b);
+};
 })();
 </script>
 </body>
