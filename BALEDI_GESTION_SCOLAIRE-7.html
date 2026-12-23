@@ -847,6 +847,29 @@ img,select,input,textarea{max-width:100%}
   </div>
 </div>
 <script>
+/* BALEDI : les grosses données vont dans IndexedDB (bien plus grand que localStorage) */
+(function(){
+  var mem=new Map(), P=Storage.prototype, G=P.getItem, S=P.setItem, R=P.removeItem, base=null;
+  window.BALEDI_PRET=new Promise(function(ok){
+    try{
+      var o=indexedDB.open("baledi",1);
+      o.onupgradeneeded=function(){ o.result.createObjectStore("k"); };
+      o.onerror=function(){ ok(); };
+      o.onsuccess=function(){ base=o.result;
+        var c=base.transaction("k").objectStore("k").openCursor();
+        c.onsuccess=function(){ var x=c.result; if(!x) return ok(); mem.set(x.key,x.value); x.continue(); };
+        c.onerror=function(){ ok(); }; };
+    }catch(e){ ok(); }
+  });
+  function ecrire(k,v){ var s=base.transaction("k","readwrite").objectStore("k"); v===undefined?s.delete(k):s.put(v,k); }
+  P.getItem=function(k){ return this===localStorage&&mem.has(k)?mem.get(k):G.call(this,k); };
+  P.setItem=function(k,v){ v=String(v);
+    if(this===localStorage&&base&&v.length>50000){ mem.set(k,v); ecrire(k,v); R.call(this,k); return; }
+    S.call(this,k,v); if(this===localStorage&&mem.delete(k)) ecrire(k); };
+  P.removeItem=function(k){ if(this===localStorage&&mem.delete(k)) ecrire(k); R.call(this,k); };
+})();
+</script>
+<script>
   function afficherAideMotDePasse(e) {
       if(e) e.preventDefault();
       alert("Pour réinitialiser votre mot de passe, veuillez contacter le promoteur de votre école en utilisant les boutons Appel ou WhatsApp situés en bas de l'écran.");
@@ -1127,7 +1150,7 @@ const _SYNC_RETRY_MS = 15000;
 const slugEcole=()=>String(FIREBASE_DATA_PATH||"").replace(/^\//,"").replace(/\.json$/,"");
 function documents(){
   const d={}, uid=_cloud&&_cloud.uid;
-  for(const k in LISTES) (DB[k]||[]).forEach((x,i)=>{ const v={...x}; if(k==="payments"&&!v.caissier) v.caissier=uid; d[LISTES[k]+"/"+cle(x.id||(x.date||"")+"_"+i)]=v; });
+  for(const k in LISTES) (DB[k]||[]).forEach((x,i)=>{ const v={...x}; delete v._cl; if(k==="payments"&&!v.caissier) v.caissier=uid; d[LISTES[k]+"/"+cle(x.id||(x.date||"")+"_"+i)]=v; });
   for(const k in DB.fees) d["frais/"+cle(k)]={k,v:DB.fees[k]};
   const {caisse,...reglages}=DB.settings;
   d["parametres/general"]={settings:reglages,extraFees:DB.extraFees,receipt:DB.receipt,rateHistory:DB.rateHistory,admins:DB.admins,lastMonthlyBilan:DB.lastMonthlyBilan};
@@ -1141,10 +1164,13 @@ function documents(){
   return d;
 }
 async function loadAllFromServer(){
+  const avant=_modifs;
   const base="ecoles/"+slugEcole()+"/data/";
   const lire=async n=>{ try{ return await cloud(base+n)||{}; }catch(e){ if(e.code===401) return {}; throw e; } };
   const noms=[...Object.values(LISTES),"frais","parametres","options","caisse","calendrier","corbeille"];
   const r={}; (await Promise.all(noms.map(lire))).forEach((v,i)=>r[noms[i]]=v);
+  const m=$("modalBody"), occupe=(m&&m.getClientRects().length&&getComputedStyle(m).visibility!=="hidden"&&m.querySelector("form"))||/INPUT|SELECT|TEXTAREA/.test((document.activeElement||{}).tagName||"");
+  if(_charge&&(avant!==_modifs||occupe)) return false;
   const p=r.parametres.general||{};
   const raw={settings:p.settings,extraFees:p.extraFees,receipt:p.receipt,rateHistory:p.rateHistory,admins:p.admins,lastMonthlyBilan:p.lastMonthlyBilan,fees:{},options:(r.options.liste||{}).v};
   for(const k in LISTES) raw[k]=Object.values(r[LISTES[k]]);
@@ -1273,7 +1299,9 @@ async function checkPwd(pwd, stored){
 function audit(action){
   if(window.BALEDI_AUTH && typeof window.BALEDI_AUTH.log==="function"){ try{ window.BALEDI_AUTH.log(action); }catch(e){} }
 }
+var _modifs=0;
 function save(){
+  _modifs++;
   _index=null;
   try{
     const backup = localStorage.getItem(STORE);
@@ -4274,10 +4302,23 @@ async function surveillerLicenceCommerciale(){
   try{ const i=await cloud("ecoles/"+slugEcole()+"/info"); const c=lireCache(); if(c){ c.vu=Date.now(); localStorage.setItem("BALEDI_HL",JSON.stringify(c)); } if(i.actif!==true) afficherBlocageLicence("Accès suspendu","Votre établissement a été suspendu par l'administrateur BALEDI."); }catch(e){}
 }
 
+async function actualiser(){
+  const etat=await verifierLicenceCommerciale();
+  _charge=true;
+  if(etat!==true){ if(etat==="hors-ligne"){ _serverOnline=false; bandeau(); setTimeout(actualiser,60000); } return; }
+  const telecharger=async()=>{ try{ if(enAttente()) await syncAllToServer(); if(await loadAllFromServer()===false) return setTimeout(telecharger,15000); applyAccessAndRefresh(); renderPage(currentPageId()); bandeau(); }catch(e){ _serverOnline=false; bandeau(); setTimeout(telecharger,60000); } };
+  await telecharger();
+}
 window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
   await new Promise(ok=>document.readyState==="loading"?document.addEventListener("DOMContentLoaded",ok):ok());
-  const etat=await verifierLicenceCommerciale(); if(!etat) return;
-  try{ if(etat==="hors-ligne"){ chargerLocal(lireCache()); _serverOnline=false; } else await loadAllFromServer(); }catch(e){ afficherBlocageLicence("Vérification de licence impossible","Chargement des données impossible. ("+e.message+")"); return; }
+  await window.BALEDI_PRET;
+  const c=lireCache(), moi=(JSON.parse(localStorage.getItem("BALEDI_SESSION_V55"))||{}).id;
+  const local=!!(c&&c.slug===slugEcole()&&c.uid===moi&&jetonLocal()&&Date.now()-c.vu>=-3600000&&Date.now()-c.vu<=LIMITE&&localStorage.getItem(STORE));
+  if(local){ chargerLocal(c); setTimeout(actualiser,50); }
+  else{
+    const etat=await verifierLicenceCommerciale(); if(!etat) return;
+    try{ if(etat==="hors-ligne"){ chargerLocal(lireCache()); _serverOnline=false; } else await loadAllFromServer(); }catch(e){ afficherBlocageLicence("Vérification de licence impossible","Chargement des données impossible. ("+e.message+")"); return; }
+  }
   init();
   applyAccessAndRefresh();
   setInterval(surveillerLicenceCommerciale, 60000);
