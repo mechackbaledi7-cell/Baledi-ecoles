@@ -814,7 +814,7 @@ window.ajouterEcole = async function() {
   $('new-nom').value = ''; $('new-ville').value = ''; $('new-phone').value = ''; $('new-date-fin').value = '';
   closeModal('modal-add-ecole');
   await saveData('A créé l\'école : ' + nom + ' (slug: ' + slug + ', compte administrateur initial créé)');
-  const lien = window.location.origin + '/' + (appData.settings.fichierEcole || 'BALEDI_GESTION_SCOLAIRE.html') + '?school=' + encodeURIComponent(slug);
+  const lien = new URL('BALEDI_GESTION_SCOLAIRE-7.html', window.location.href).href + '?school=' + encodeURIComponent(slug);
   alert('ÉCOLE CRÉÉE\n\nÉcole : ' + nom + '\nAdministrateur : ' + resultat.email + '\nLien : ' + lien + '\n\n' + (resultat.envoye ? 'Un e-mail a été envoyé pour choisir le mot de passe (vérifiez aussi les courriers indésirables).' : "L'e-mail n'est pas parti : utilisez le bouton de réinitialisation."));
 };
 
@@ -850,7 +850,7 @@ window.supprimerEcole = async function(id) {
 window.copierLien = function(slug) {
   const nomFichier = (appData.settings.fichierEcole || 'BALEDI_GESTION_SCOLAIRE.html').trim();
   const baseUrl = window.location.href.split('?')[0].split('/').slice(0, -1).join('/') + '/';
-  const lien = baseUrl + nomFichier + '?school=' + slug;
+  const lien = new URL('BALEDI_GESTION_SCOLAIRE-7.html', window.location.href).href + '?school=' + slug;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(lien).then(() => { showToast('Lien copié : ' + lien, 'success'); }).catch(() => { prompt('Copiez ce lien :', lien); });
   } else { prompt('Copiez ce lien :', lien); }
