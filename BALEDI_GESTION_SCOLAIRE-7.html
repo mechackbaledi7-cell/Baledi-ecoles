@@ -1197,7 +1197,7 @@ async function loadAllFromServer(){
   }
   if(complet){ (await Promise.all(noms.map(lire))).forEach((v,i)=>{ r[noms[i]]=v; noter(v); }); change=true; }
   const garder=()=>localStorage.setItem(CLE,JSON.stringify({qui,complet:complet?Date.now():brut.complet,m:marque,r}));
-  if(!change&&_charge){ garder(); return "rien"; }
+  if(!change&&_charge){ garder(); _serverOnline=true; return "rien"; }
   const m=$("modalBody"), occupe=(m&&m.getClientRects().length&&getComputedStyle(m).visibility!=="hidden"&&m.querySelector("form"))||/INPUT|SELECT|TEXTAREA/.test((document.activeElement||{}).tagName||"");
   if(_charge&&(avant!==_modifs||occupe)) return false;
   garder();
@@ -4378,7 +4378,7 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
   await window.BALEDI_PRET;
   const c=lireCache(), moi=(JSON.parse(localStorage.getItem("BALEDI_SESSION_V55"))||{}).id;
   const local=!!(c&&c.slug===slugEcole()&&c.uid===moi&&jetonLocal()&&Date.now()-c.vu>=-3600000&&Date.now()-c.vu<=LIMITE&&localStorage.getItem(STORE));
-  if(local){ if(licence()===false) return; chargerLocal(c); setTimeout(actualiser,50); }
+  if(local){ if(licence()===false) return; chargerLocal(c); _serverOnline=navigator.onLine; setTimeout(actualiser,50); }
   else{
     const etat=await verifierLicenceCommerciale(); if(!etat) return;
     try{ if(etat==="hors-ligne"){ chargerLocal(lireCache()); _serverOnline=false; } else await loadAllFromServer(); }catch(e){ afficherBlocageLicence("Vérification de licence impossible","Chargement des données impossible. ("+e.message+")"); return; }
@@ -4393,7 +4393,7 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
   });
   setTimeout(() => {
     if(_serverOnline) toast("✅ Connecté à Firebase");
-    else toast("⚠️ Mode local (Firebase non joignable)", true);
+    else if(!navigator.onLine) toast("⚠️ Hors ligne : vos saisies sont gardées sur cet appareil", true);
   }, 800);
 })();
 </script>
