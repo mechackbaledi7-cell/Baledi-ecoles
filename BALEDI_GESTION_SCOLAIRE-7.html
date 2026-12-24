@@ -370,6 +370,7 @@ img,select,input,textarea{max-width:100%}
 @media(max-width:900px){#finance .two,#finance .stats{grid-template-columns:minmax(0,1fr)}}
 @media print{.app{padding-left:0}}
 </style>
+<style>body:has(#bAttente) .main{padding-bottom:40px}body:has(#bAttente) #cRappel{bottom:32px!important}</style>
 </head>
 <body>
 <div class="app">
@@ -1084,7 +1085,7 @@ const garderVu=()=>{ const c=lireCache(); if(c) localStorage.setItem("BALEDI_VU_
 function enAttente(){ const d=documents(); return Object.keys(d).filter(k=>_vu[k]!==hache(JSON.stringify(d[k]))).length+Object.keys(_vu).filter(k=>!(k in d)).length; }
 function bandeau(){ let b=document.getElementById("bAttente"); const n=_charge?enAttente():0;
   if(!n&&navigator.onLine&&_serverOnline){ if(b) b.remove(); return; }
-  if(!b){ b=document.createElement("div"); b.id="bAttente"; b.style.cssText="position:fixed;top:0;left:0;right:0;z-index:60;background:#101B32;color:#fff;text-align:center;font-size:12px;padding:3px;pointer-events:none"; document.body.appendChild(b); }
+  if(!b){ b=document.createElement("div"); b.id="bAttente"; b.style.cssText="position:fixed;bottom:0;left:0;right:0;z-index:60;background:#101B32;color:#fff;text-align:center;font-size:12px;padding:3px;pointer-events:none"; document.body.appendChild(b); }
   b.textContent=(navigator.onLine&&_serverOnline?"":"Hors ligne · ")+(n?n+" en attente d'envoi":"tout est envoyé"); }
 const jetonLocal=()=>localStorage.getItem("BALEDI_JETON");
 async function appelAuth(url,corps){ const r=await fetch(url+"?key="+CLE_API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(corps)}); const j=await r.json(); if(!r.ok) throw new Error(j.error&&j.error.message||r.status); return j; }
@@ -1093,6 +1094,7 @@ async function cloud(chemin,method,v,q){
   const r=await fetch(FIREBASE_URL+"/"+chemin+".json?auth="+_cloud.t+(q||""),{method:method||"GET",cache:"no-store",body:v===undefined?undefined:JSON.stringify(v)});
   if(!r.ok){ const e=new Error("HTTP "+r.status); e.code=r.status; throw e; } return r.json();
 }
+const MODULES={horaires:"horaires",discipline:"discipline",livres:"bibliotheque",prets:"bibliotheque",matieres:"notes",notes:"notes",stock:"stock",relances:"relances"};
 const LISTES={students:"eleves",payments:"paiements",expenses:"depenses",employees:"employes",tasks:"taches",presence:"presences_personnel",studentPresence:"presences_eleves"};
 const cle=k=>encodeURIComponent(String(k)).replace(/\./g,"%2E");
 
@@ -1156,16 +1158,18 @@ const _SYNC_RETRY_MS = 15000;
 const slugEcole=()=>String(FIREBASE_DATA_PATH||"").replace(/^\//,"").replace(/\.json$/,"");
 function documents(){
   const d={}, uid=_cloud&&_cloud.uid;
-  for(const k in LISTES) (DB[k]||[]).forEach((x,i)=>{ const v={...x}; delete v._cl; if(k==="payments"&&!v.caissier) v.caissier=uid; d[LISTES[k]+"/"+cle(x.id||(x.date||"")+"_"+i)]=v; });
+  for(const k in LISTES) (DB[k]||[]).forEach((x,i)=>{ const v={...x};  delete v._cl; if(k==="students"){ const a=(DB.settings.prixEleve||{})[x.id], b={}; [1,2].forEach(t=>{ const e=(DB.settings.etatSoldes||{})[x.id+"|"+t]; if(e) b[t]=e; }); if(a) v._prix=a; if(Object.keys(b).length) v._soldes=b; } if(k==="payments"&&!v.caissier) v.caissier=uid; d[LISTES[k]+"/"+cle(x.id||(x.date||"")+"_"+i)]=v; });
   for(const k in DB.fees) d["frais/"+cle(k)]={k,v:DB.fees[k]};
-  const {caisse,...reglages}=DB.settings;
+  const {caisse,prixEleve,etatSoldes,...reglages}=DB.settings;
+  if(DB.settings.modules){ reglages.modules={listes:DB.settings.modules.listes};
+    for(const m in MODULES) (DB.settings.modules[m]||[]).forEach((x,i)=>{ d[MODULES[m]+"/"+cle(m+"~"+(x.id!==undefined?x.id:i))]={m,v:x}; }); }
   d["parametres/general"]={settings:reglages,extraFees:DB.extraFees,receipt:DB.receipt,rateHistory:DB.rateHistory,admins:DB.admins,lastMonthlyBilan:DB.lastMonthlyBilan};
   d["options/liste"]={v:DB.options};
   (caisse||[]).forEach(c=>{ const id=c.uid||uid; d["caisse/"+cle(c.date+"_"+id)]={...c,uid:id,nom:c.caissier,caissier:id,statut:{"ouverte":"ouverte","clôturée":"cloturee","validée":"validee"}[c.statut]}; });
   const ev=localStorage.getItem(EVENTS_KEY); if(ev) d["calendrier/evenements"]={v:ev};
   const tr=localStorage.getItem(TRASH_KEY); if(tr) d["corbeille/liste"]={v:tr};
   const role=(lireCache()||{}).role;
-  if(role!=="Administrateur"){ delete d["parametres/general"]; delete d["options/liste"]; for(const k in d) if(k.startsWith("frais/")) delete d[k];
+  if(role!=="Administrateur"){ delete d["parametres/general"]; if(!["Directeur","Gestionnaire"].includes(role)) delete d["options/liste"]; for(const k in d) if(k.startsWith("frais/")) delete d[k];
     if(!["Directeur","Gestionnaire"].includes(role)){ delete d["corbeille/liste"]; delete d["calendrier/evenements"]; } }
   for(const k in d) delete d[k]._m;
   return d;
@@ -1174,10 +1178,10 @@ async function loadAllFromServer(){
   const avant=_modifs;
   const base="ecoles/"+slugEcole()+"/data/";
   const lire=async n=>{ try{ return await cloud(base+n)||{}; }catch(e){ if(e.code===401) return {}; throw e; } };
-  const noms=[...Object.values(LISTES),"frais","parametres","options","caisse","calendrier","corbeille"];
+  const noms=[...Object.values(LISTES),"frais","parametres","options","caisse","calendrier","corbeille",...new Set(Object.values(MODULES))];
   const r={}; const CLE="BALEDI_BRUT_"+slugEcole(), qui=(lireCache()||{}).uid+"/"+(lireCache()||{}).role;
   let brut=null; try{ brut=JSON.parse(localStorage.getItem(CLE)); }catch(e){}
-  let complet=!brut||brut.qui!==qui||Date.now()-brut.complet>7*864e5, change=false, marque=complet?1:brut.m;
+  let complet=!brut||noms.some(n=>!brut.r[n])||brut.qui!==qui||Date.now()-brut.complet>7*864e5, change=false, marque=complet?1:brut.m;
   const noter=o=>Object.values(o).forEach(x=>{ if(x&&x._m>marque) marque=x._m; });
   if(!complet){
     try{
@@ -1202,12 +1206,18 @@ async function loadAllFromServer(){
   for(const k in LISTES) raw[k]=Object.values(r[LISTES[k]]);
   Object.values(r.frais).forEach(f=>raw.fees[f.k]=f.v);
   DB=normalizeDB(raw); watchdogCheckDB();
+  const prix={}, soldes={}; DB.students.forEach(s=>{ if(s._prix) prix[s.id]=s._prix; for(const t in (s._soldes||{})) if(s._soldes[t]) soldes[s.id+"|"+t]=s._soldes[t]; delete s._prix; delete s._soldes; });
+  DB.settings.prixEleve={...(DB.settings.prixEleve||{}),...prix}; DB.settings.etatSoldes={...(DB.settings.etatSoldes||{}),...soldes};
+  const mods={...(DB.settings.modules||{})}, anciens=[];
+  for(const m in MODULES){ const l=Object.values(r[MODULES[m]]||{}).filter(x=>x.m===m).map(x=>x.v);
+    if(l.length) mods[m]=l; else (mods[m]||[]).forEach((x,i)=>anciens.push(MODULES[m]+"/"+cle(m+"~"+(x.id!==undefined?x.id:i)))); }
+  DB.settings.modules=mods;
   DB.settings.school=DB.settings.school||_cloud.nomEcole;
   DB.settings.caisse=Object.values(r.caisse).map(c=>({...c,caissier:c.nom,statut:{ouverte:"ouverte",cloturee:"clôturée",validee:"validée"}[c.statut],fonds:c.fonds||{},dep:c.dep||{},compte:c.compte||{}}));
   [[EVENTS_KEY,(r.calendrier.evenements||{}).v],[TRASH_KEY,(r.corbeille.liste||{}).v]].forEach(([k,v])=>v?localStorage.setItem(k,v):localStorage.removeItem(k));
   localStorage.setItem(STORE,JSON.stringify(DB));
   _vu={}; const d=documents(); for(const k in d) _vu[k]=hache(JSON.stringify(d[k]));
-  garderVu(); _serverOnline=true; _charge=true;
+  anciens.forEach(k=>delete _vu[k]); garderVu(); _serverOnline=true; _charge=true;
 }
 async function syncAllToServer(){
   if(!_charge) return false;
@@ -5101,38 +5111,41 @@ window.afficherAideMotDePasse=async function(e){
   catch(x){ m.textContent="Envoi impossible ("+x.message+")"; }
 };
 (function(){
-var ROLES=["Directeur","Gestionnaire","Comptable","Secrétaire","Surveillant","Administrateur"], box=document.createElement("div"); box.className="panel"; box.style.marginBottom="16px";
-var sec=document.getElementById("admin"); if(!sec) return; sec.insertBefore(box,sec.firstChild);
+var ROLES=["Directeur","Gestionnaire","Comptable","Secrétaire","Surveillant","Administrateur"];
 var chemin=function(){ return "ecoles/"+slugEcole()+"/membres"; };
 async function liste(){
-  var u=window.BALEDI_AUTH.current(); box.style.display=u&&u.role==="Administrateur"?"":"none"; if(box.style.display) return;
-  var h='<h3>Utilisateurs de l’école</h3><input id="uNom" placeholder="Nom complet" style="width:100%;margin:4px 0"><input id="uMail" type="email" placeholder="Adresse e-mail" style="width:100%;margin:4px 0"><select id="uRole" style="width:100%;margin:4px 0">'+ROLES.map(function(r){return "<option>"+r+"</option>";}).join("")+'</select><button class="btn" data-a="add">Ajouter</button><div id="uListe">';
-  try{ var m=await cloud(chemin())||{}; Object.keys(m).forEach(function(id){ var x=m[id];
-    h+='<p><b>'+esc(x.nom||"")+"</b> · "+esc(x.role)+"<br>"+esc(x.email||"")+(x.actif?"":" (désactivé)")+(id===u.id?"":' <button class="btn light" data-a="etat" data-id="'+id+'" data-v="'+(x.actif?0:1)+'">'+(x.actif?"Désactiver":"Réactiver")+"</button>")+"</p>"; }); }
-  catch(e){ h+="<p>Liste disponible avec Internet.</p>"; }
-  box.innerHTML=h+"</div>";
+  var zone=document.getElementById("uListe"), u=window.BALEDI_AUTH.current(); if(!zone) return;
+  try{ var m=await cloud(chemin())||{};
+    zone.innerHTML='<div class="table-wrap">'+Object.keys(m).map(function(id){ var x=m[id];
+      return '<p style="padding:8px 12px"><b>'+esc(x.nom||"")+"</b> · "+esc(x.role)+(x.actif?"":" (désactivé)")+"<br>"+esc(x.email||"")+(id===u.id?"":'<br><button type="button" class="btn light small" data-a="etat" data-id="'+escAttr(id)+'" data-v="'+(x.actif?0:1)+'">'+(x.actif?"Désactiver":"Réactiver")+"</button>")+"</p>"; }).join("")+"</div>";
+  }catch(e){ zone.innerHTML="<p>Liste disponible avec Internet.</p>"; }
 }
-box.onclick=async function(e){
-  var a=e.target.getAttribute("data-a"); if(!a) return;
+async function action(e){
+  var b=e.target.closest("[data-a]"); if(!b) return; var a=b.getAttribute("data-a");
+  if(a==="nouveau"){ var f=document.getElementById("uForm"); f.style.display=f.style.display==="none"?"":"none"; return; }
   if(!navigator.onLine) return toast("Internet est nécessaire",true);
   try{
-    if(a==="etat"){ await cloud(chemin()+"/"+e.target.getAttribute("data-id")+"/actif","PUT",e.target.getAttribute("data-v")==="1"); }
+    if(a==="etat") await cloud(chemin()+"/"+b.getAttribute("data-id")+"/actif","PUT",b.getAttribute("data-v")==="1");
     else {
       var nom=document.getElementById("uNom").value.trim(), email=document.getElementById("uMail").value.trim().toLowerCase(), role=document.getElementById("uRole").value;
       if(!nom||!/^\S+@\S+\.\S+$/.test(email)) return toast("Nom et e-mail valides requis",true);
-      e.target.disabled=true;
+      b.disabled=true;
       var mdp=[...crypto.getRandomValues(new Uint8Array(18))].map(function(x){return (x%36).toString(36);}).join("");
       var n=await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:signUp",{email:email,password:mdp,returnSecureToken:true});
       try{ await cloud(chemin()+"/"+n.localId,"PUT",{role:role,actif:true,email:email,nom:nom}); await cloud("utilisateurs/"+n.localId,"PUT",{ecole:slugEcole()}); }
       catch(x){ await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:delete",{idToken:n.idToken}); throw x; }
       await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode",{requestType:"PASSWORD_RESET",email:email});
-      toast("Ajouté : un e-mail a été envoyé");
+      toast("Ajouté : un e-mail a été envoyé"); b.disabled=false; document.getElementById("uForm").style.display="none"; document.getElementById("uNom").value=document.getElementById("uMail").value="";
     }
     liste();
-  }catch(x){ e.target.disabled=false; toast(x.message==="EMAIL_EXISTS"?"Cet e-mail a déjà un compte":"Échec : "+x.message,true); }
+  }catch(x){ b.disabled=false; toast(x.message==="EMAIL_EXISTS"?"Cet e-mail a déjà un compte":"Échec : "+x.message,true); }
+}
+window.openUsersAdmin=function(){
+  var u=window.BALEDI_AUTH.current(); if(!u||u.role!=="Administrateur") return toast("Réservé à l’administrateur",true);
+  openModal("👥 Utilisateurs",'<div id="uBox"><p><b>Comptes utilisateurs</b></p><button type="button" class="btn" data-a="nouveau">＋ Nouvel utilisateur</button><div id="uForm" style="display:none"><div class="field"><label>Nom complet</label><input id="uNom"></div><div class="field"><label>Adresse e-mail</label><input id="uMail" type="email"></div><div class="field"><label>Rôle</label><select id="uRole">'+ROLES.map(function(r){return "<option>"+r+"</option>";}).join("")+'</select></div><p><button type="button" class="btn" data-a="add">Ajouter</button></p></div><div id="uListe">Chargement…</div></div>',true);
+  document.getElementById("uBox").onclick=action; liste();
 };
-var av=window.renderPage; window.renderPage=function(id){ var r=av.apply(this,arguments); if(id==="admin") liste(); return r; };
-document.addEventListener("click",function(e){ if(e.target.closest('[data-page="admin"]')) liste(); });
+document.addEventListener("click",function(e){ if(e.target.closest("#usersBtn")){ e.preventDefault(); e.stopImmediatePropagation(); window.openUsersAdmin(); } },true);
 })();
 </script>
 <script>
