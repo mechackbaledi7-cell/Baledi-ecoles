@@ -1082,7 +1082,7 @@ const LIMITE=132*3600000;
 const hache=t=>{ let a=2166136261; for(let i=0;i<t.length;i++) a=Math.imul(a^t.charCodeAt(i),16777619); return t.length+":"+(a>>>0); };
 const lireCache=()=>{ try{ return JSON.parse(localStorage.getItem("BALEDI_HL"))||null; }catch(e){ return null; } };
 const garderVu=()=>{ const c=lireCache(); if(c) localStorage.setItem("BALEDI_VU_"+c.slug,JSON.stringify(_vu)); };
-function enAttente(){ const d=documents(); return Object.keys(d).filter(k=>_vu[k]!==hache(JSON.stringify(d[k]))).length+Object.keys(_vu).filter(k=>!(k in d)).length; }
+function enAttente(){ const d=documents(); return Object.keys(d).filter(k=>_vu[k]!==sceau(k,d[k])).length+Object.keys(_vu).filter(k=>!(k in d)).length; }
 function bandeau(){ let b=document.getElementById("bAttente"); const n=_charge?enAttente():0;
   if(!n&&navigator.onLine&&_serverOnline){ if(b) b.remove(); return; }
   if(!b){ b=document.createElement("div"); b.id="bAttente"; b.style.cssText="position:fixed;bottom:0;left:0;right:0;z-index:60;background:#101B32;color:#fff;text-align:center;font-size:12px;padding:3px;pointer-events:none"; document.body.appendChild(b); }
@@ -1095,6 +1095,25 @@ async function cloud(chemin,method,v,q){
   if(!r.ok){ const e=new Error("HTTP "+r.status); e.code=r.status; throw e; } return r.json();
 }
 const MODULES={horaires:"horaires",discipline:"discipline",livres:"bibliotheque",prets:"bibliotheque",matieres:"notes",notes:"notes",stock:"stock",relances:"relances"};
+const LETTRE={Maternelle:"M",Primaire:"P",Secondaire:"S"}, SECS=["M","P","S","X"];
+const estAdmin=()=>(lireCache()||{}).role==="Administrateur";
+const droit=(c,s,o)=>estAdmin()||!!(((((lireCache()||{}).droits||{})[c]||{})[s]||{})[o]);
+function secDe(k,v){
+  const c=k.split("/")[0];
+  if(c==="frais") return LETTRE[String(v.k).split("|")[0]]||"X";
+  if(c==="caisse"||!v) return "X";
+  const x=v.m?v.v:v; if(x.section) return LETTRE[x.section]||"X";
+  const e=eleveDe(x.studentId||x.eleve||x.eleveId||x.sid); if(e) return LETTRE[e.section]||"X";
+  return LETTRE[String(x.classe||"").split(/[ |]/)[0]]||"X";
+}
+const sceau=(k,v)=>secDe(k,v)+"|"+hache(JSON.stringify(v));
+function permsDe(){
+  const P={students:"eleves",payments:"paiements",expenses:"depenses",employees:"employes",fees:"frais",tasks:"taches",trash:"corbeille",audit:"audit",options:"options",calendar:"calendrier",settings:"parametres",debtors:"paiements",reports:"paiements",finance:"depenses",contacts:"eleves",photos:"eleves",presence:"presences_eleves"};
+  const O={view:"v",create:"c",edit:"m",delete:"d",mark:"c",assign:"c",validate:"m",restore:"m",manage:"c",print:"v",export:"v"}, r={};
+  Object.keys(PERMS).forEach(p=>{ const i=p.lastIndexOf("_"), g=p.slice(0,i), o=O[p.slice(i+1)], cs=g==="presence"?["presences_eleves","presences_personnel"]:[P[g]];
+    r[p]=!!o&&!!P[g]&&cs.some(c=>SECS.some(s=>droit(c,s,o))); });
+  return r;
+}
 const LISTES={students:"eleves",payments:"paiements",expenses:"depenses",employees:"employes",tasks:"taches",presence:"presences_personnel",studentPresence:"presences_eleves"};
 const cle=k=>encodeURIComponent(String(k)).replace(/\./g,"%2E");
 
@@ -1168,30 +1187,29 @@ function documents(){
   (caisse||[]).forEach(c=>{ const id=c.uid||uid; d["caisse/"+cle(c.date+"_"+id)]={...c,uid:id,nom:c.caissier,caissier:id,statut:{"ouverte":"ouverte","clôturée":"cloturee","validée":"validee"}[c.statut]}; });
   const ev=localStorage.getItem(EVENTS_KEY); if(ev) d["calendrier/evenements"]={v:ev};
   const tr=localStorage.getItem(TRASH_KEY); if(tr) d["corbeille/liste"]={v:tr};
-  const role=(lireCache()||{}).role;
-  if(role!=="Administrateur"){ delete d["parametres/general"]; if(!["Directeur","Gestionnaire"].includes(role)) delete d["options/liste"]; for(const k in d) if(k.startsWith("frais/")) delete d[k];
-    if(!["Directeur","Gestionnaire"].includes(role)){ delete d["corbeille/liste"]; delete d["calendrier/evenements"]; } }
-  for(const k in d) delete d[k]._m;
+  for(const k in d){ delete d[k]._m; delete d[k]._s; if(!estAdmin()){ const c=k.split("/")[0], s=secDe(k,d[k]); if(/^(parametres|options|frais|corbeille|calendrier)$/.test(c)&&!droit(c,s,"c")&&!droit(c,s,"m")) delete d[k]; } }
   return d;
 }
 async function loadAllFromServer(){
   const avant=_modifs;
-  const base="ecoles/"+slugEcole()+"/data/";
-  const lire=async n=>{ try{ return await cloud(base+n)||{}; }catch(e){ if(e.code===401) return {}; throw e; } };
+  const base="ecoles/"+slugEcole()+"/s/";
+  const lireN=async(n,q)=>{ const res={}; await Promise.all(SECS.filter(s=>n==="suppressions"?s==="X":droit(n,s,"v")).map(async s=>{
+      try{ const o=await cloud(base+s+"/"+n,"GET",undefined,q)||{}; for(const id in o) res[id]={...o[id],_s:s}; }catch(e){ if(e.code!==401||estAdmin()) throw e; } })); return res; };
+  const lire=n=>lireN(n);
   const noms=[...Object.values(LISTES),"frais","parametres","options","caisse","calendrier","corbeille",...new Set(Object.values(MODULES))];
-  const r={}; const CLE="BALEDI_BRUT_"+slugEcole(), qui=(lireCache()||{}).uid+"/"+(lireCache()||{}).role;
+  const r={}; const CLE="BALEDI_BRUT_"+slugEcole(), qui="s/"+(lireCache()||{}).uid+"/"+JSON.stringify((lireCache()||{}).droits||(lireCache()||{}).role);
   let brut=null; try{ brut=JSON.parse(localStorage.getItem(CLE)); }catch(e){}
   let complet=!brut||noms.some(n=>!brut.r[n])||brut.qui!==qui||Date.now()-brut.complet>7*864e5, change=false, marque=complet?1:brut.m;
   const noter=o=>Object.values(o).forEach(x=>{ if(x&&x._m>marque) marque=x._m; });
   if(!complet){
     try{
       const depuis='&orderBy=%22_m%22&startAt='+brut.m;
-      const lireNeuf=async n=>{ try{ return await cloud(base+n,"GET",undefined,depuis)||{}; }catch(e){ if(e.code===401) return {}; throw e; } };
+      const lireNeuf=n=>lireN(n,depuis);
       const neufs=await Promise.all([...noms,"suppressions"].map(lireNeuf));
       noms.forEach((n,i)=>{ for(const id in neufs[i]) if(JSON.stringify(brut.r[n][id])!==JSON.stringify(neufs[i][id])){ brut.r[n][id]=neufs[i][id]; change=true; } noter(neufs[i]); });
       const supp=neufs[noms.length]; noter(supp);
-      for(const s of Object.values(supp)){ const [n,brutId]=String(s.c).split("/"), id=decodeURIComponent(brutId||"");
-        if(brut.r[n]&&id in brut.r[n] && await cloud(base+n+"/"+brutId)===null){ delete brut.r[n][id]; change=true; } }
+      for(const t of Object.values(supp)){ const [z,c,brutId]=String(t.c).split("/"), id=decodeURIComponent(brutId||"");
+        if(brut.r[c]&&brut.r[c][id]&&brut.r[c][id]._s===z && droit(c,z,"v") && await cloud(base+z+"/"+c+"/"+brutId)===null){ delete brut.r[c][id]; change=true; } }
       Object.assign(r,brut.r);
     }catch(e){ if(e.code!==400) throw e; complet=true; marque=1; }
   }
@@ -1216,16 +1234,21 @@ async function loadAllFromServer(){
   DB.settings.caisse=Object.values(r.caisse).map(c=>({...c,caissier:c.nom,statut:{ouverte:"ouverte",cloturee:"clôturée",validee:"validée"}[c.statut],fonds:c.fonds||{},dep:c.dep||{},compte:c.compte||{}}));
   [[EVENTS_KEY,(r.calendrier.evenements||{}).v],[TRASH_KEY,(r.corbeille.liste||{}).v]].forEach(([k,v])=>v?localStorage.setItem(k,v):localStorage.removeItem(k));
   localStorage.setItem(STORE,JSON.stringify(DB));
-  _vu={}; const d=documents(); for(const k in d) _vu[k]=hache(JSON.stringify(d[k]));
+  _vu={}; const d=documents(); for(const k in d) _vu[k]=sceau(k,d[k]);
   anciens.forEach(k=>delete _vu[k]); garderVu(); _serverOnline=true; _charge=true;
 }
 async function syncAllToServer(){
   if(!_charge) return false;
-  const base="ecoles/"+slugEcole()+"/data/", d=documents(); let refus=0, panne=0;
-  const envoi=async(k,v)=>{ try{ await cloud(base+k,v===undefined?"DELETE":"PUT",v===undefined?v:{...v,_m:{".sv":"timestamp"}});
-    if(v===undefined) await cloud(base+"suppressions/"+Date.now()+"_"+Math.random().toString(36).slice(2,8),"PUT",{c:k,_m:{".sv":"timestamp"}}).catch(e=>{ if(e.code!==401) throw e; });
-    if(v===undefined) delete _vu[k]; else _vu[k]=hache(JSON.stringify(v)); }catch(e){ e.code===401?refus++:panne++; } };
-  const t=[]; for(const k in d) if(_vu[k]!==hache(JSON.stringify(d[k]))) t.push(()=>envoi(k,d[k])); for(const k in _vu) if(!(k in d) && !/^(parametres|options|frais|calendrier)/.test(k)) t.push(()=>envoi(k));
+  const base="ecoles/"+slugEcole()+"/s/", d=documents(); let refus=0, panne=0;
+  const ts={".sv":"timestamp"};
+  const oter=async(k,z)=>{ await cloud(base+z+"/"+k,"DELETE"); await cloud(base+"X/suppressions/"+Date.now()+"_"+Math.random().toString(36).slice(2,8),"PUT",{c:z+"/"+k,_m:ts}); };
+  const envoi=async(k,v)=>{ const z=String(_vu[k]||"").split("|")[0];
+    try{
+      if(v===undefined){ await oter(k,z); delete _vu[k]; }
+      else{ const s=secDe(k,v); await cloud(base+s+"/"+k,"PUT",{...v,_m:ts}); if(SECS.includes(z)&&z!==s) await oter(k,z); _vu[k]=sceau(k,v); }
+    }catch(e){ e.code===401?refus++:panne++; } };
+  const t=[]; for(const k in d) if(_vu[k]!==sceau(k,d[k])) t.push(()=>envoi(k,d[k]));
+  for(const k in _vu){ const z=_vu[k].split("|")[0], c=k.split("/")[0]; if(!(k in d) && SECS.includes(z) && droit(c,z,"d") && !/^(parametres|options|frais|calendrier)/.test(k)) t.push(()=>envoi(k)); }
   for(let i=0;i<t.length;i+=20) await Promise.all(t.slice(i,i+20).map(f=>f())); _serverOnline=!panne; garderVu();
   if(refus) toast("⛔ "+refus+" modification(s) refusée(s) : droits insuffisants",true);
   bandeau();
@@ -4344,10 +4367,10 @@ async function verifierLicenceCommerciale(){
     if(info.actif!==true){ afficherBlocageLicence("Accès suspendu","Votre établissement a été suspendu par l'administrateur BALEDI."); return false; }
     _cloud.nomEcole=info.nom; localStorage.setItem(cleFin(),info.finLe||""); if(licence()===false) return false;
     // envoyer d'abord les saisies faites hors ligne sur ce compte
-    const avant=localStorage.getItem("BALEDI_HL_DERNIER"); localStorage.setItem("BALEDI_HL",JSON.stringify({slug:s,uid,role:m.role,nom:info.nom,vu:Date.now()}));
+    const avant=localStorage.getItem("BALEDI_HL_DERNIER"); localStorage.setItem("BALEDI_HL",JSON.stringify({slug:s,uid,role:m.role,droits:m.droits||{},nom:info.nom,vu:Date.now()}));
     if(avant===s+"/"+uid){ chargerLocal(lireCache()); if(enAttente()){ await syncAllToServer(); if(!_serverOnline) throw new Error("envoi impossible"); } _charge=false; }
     localStorage.setItem("BALEDI_HL_DERNIER",s+"/"+uid);
-    localStorage.setItem(AUTH_KEY,JSON.stringify([{id:uid,username:m.email||m.nom,name:m.nom||m.role,role:m.role,active:true,password:"cloud"}]));
+    localStorage.setItem(AUTH_KEY,JSON.stringify([{id:uid,username:m.email||m.nom,name:m.nom||m.fonction||m.role,role:m.role==="Administrateur"?m.role:(m.fonction||"Utilisateur"),perms:m.role==="Administrateur"?undefined:(localStorage.setItem("BALEDI_HL",JSON.stringify({...(lireCache()||{}),slug:s,uid,role:m.role,droits:m.droits||{},nom:info.nom,vu:Date.now()})),permsDe()),active:true,password:"cloud"}]));
     return true;
   }catch(e){
     const reseau=e instanceof TypeError||!navigator.onLine||/envoi impossible/.test(e.message);
@@ -5131,39 +5154,68 @@ window.afficherAideMotDePasse=async function(e){
   catch(x){ m.textContent="Envoi impossible ("+x.message+")"; }
 };
 (function(){
-var ROLES=["Directeur","Gestionnaire","Comptable","Secrétaire","Surveillant","Administrateur"];
+var F=["Préfet","Directeur ou directrice","Directeur des études","Directeur de discipline","Secrétaire","Comptable","Enseignant"];
+var MPS=["M","P","S"], T=["M","P","S","X"], C=["X"], NS={M:"Mat.",P:"Prim.",S:"Sec.",X:"École"};
+var MODS=[["eleves","Élèves / inscription",MPS],["paiements","Paiements",MPS],["frais","Frais",MPS],["presences_eleves","Présences élèves",MPS],["notes","Notes",T],["discipline","Discipline",T],["horaires","Horaires",T],["bibliotheque","Bibliothèque",T],["relances","Relances",T],["depenses","Dépenses",C],["caisse","Caisse",C],["employes","Personnel",C],["presences_personnel","Présences personnel",C],["stock","Stock",C],["taches","Tâches",C],["calendrier","Calendrier",C],["options","Options",C],["corbeille","Corbeille",C],["audit","Journal",C],["parametres","Paramètres",C]];
+var OPS=[["v","Voir"],["c","Ajouter"],["m","Modifier"],["d","Supprimer"],["a","Administrer"]];
+var membres={}, droits={}, edite=null, $u=function(i){return document.getElementById(i);};
 var chemin=function(){ return "ecoles/"+slugEcole()+"/membres"; };
+function grille(){
+  var m=MODS.find(function(x){return x[0]===$u("uMod").value;});
+  $u("uGrille").innerHTML='<table style="width:100%;text-align:center"><tr><th></th>'+m[2].map(function(s){return "<th>"+NS[s]+"</th>";}).join("")+"</tr>"+OPS.filter(function(o){return o[0]!=="a"||m[0]==="caisse";}).map(function(o){ return "<tr><th style='text-align:left'>"+o[1]+"</th>"+m[2].map(function(s){ return '<td><input type="checkbox" style="width:22px;height:22px" data-s="'+s+'" data-o="'+o[0]+'"'+((((droits[m[0]]||{})[s])||{})[o[0]]?" checked":"")+"></td>"; }).join("")+"</tr>"; }).join("")+"</table>";
+  var r=MODS.filter(function(x){return droits[x[0]];}).map(function(x){ return x[1]+" ("+Object.keys(droits[x[0]]).map(function(s){return NS[s];}).join(", ")+")"; });
+  $u("uResume").textContent=r.length?"Droits cochés : "+r.join(" · "):"Aucune case cochée : aucun accès.";
+}
+function formulaire(id){
+  edite=id||null; var x=membres[id]||{}; droits=JSON.parse(JSON.stringify(x.droits||{}));
+  if(droits.parametres&&droits.parametres.X&&!droits.parametres.X.m) delete droits.parametres; if(droits.audit&&droits.audit.X&&!droits.audit.X.v) delete droits.audit;
+  $u("uForm").style.display=""; $u("uNom").value=x.nom||""; $u("uMail").value=x.email||""; $u("uMail").disabled=!!id; $u("uFonc").value=x.fonction||""; $u("uAdm").checked=x.role==="Administrateur"; $u("uDroits").style.display=$u("uAdm").checked?"none":""; grille(); $u("uForm").scrollIntoView();
+}
 async function liste(){
-  var zone=document.getElementById("uListe"), u=window.BALEDI_AUTH.current(); if(!zone) return;
-  try{ var m=await cloud(chemin())||{};
-    zone.innerHTML='<div class="table-wrap">'+Object.keys(m).map(function(id){ var x=m[id];
-      return '<p style="padding:8px 12px"><b>'+esc(x.nom||"")+"</b> · "+esc(x.role)+(x.actif?"":" (désactivé)")+"<br>"+esc(x.email||"")+(id===u.id?"":'<br><button type="button" class="btn light small" data-a="etat" data-id="'+escAttr(id)+'" data-v="'+(x.actif?0:1)+'">'+(x.actif?"Désactiver":"Réactiver")+"</button>")+"</p>"; }).join("")+"</div>";
-  }catch(e){ zone.innerHTML="<p>Liste disponible avec Internet.</p>"; }
+  try{ membres=await cloud(chemin())||{}; var u=window.BALEDI_AUTH.current();
+    $u("uListe").innerHTML=Object.keys(membres).map(function(id){ var x=membres[id];
+      return "<p><b>"+esc(x.nom||"")+"</b> · "+esc(x.fonction||x.role)+(x.actif?"":" (désactivé)")+"<br>"+esc(x.email||"")+(id===u.id?"":'<br><button type="button" class="btn light small" data-a="droits" data-id="'+escAttr(id)+'">Droits</button> <button type="button" class="btn light small" data-a="etat" data-id="'+escAttr(id)+'">'+(x.actif?"Désactiver":"Réactiver")+"</button>")+"</p>"; }).join("");
+  }catch(e){ $u("uListe").textContent="Liste disponible avec Internet."; }
 }
 async function action(e){
-  var b=e.target.closest("[data-a]"); if(!b) return; var a=b.getAttribute("data-a");
-  if(a==="nouveau"){ var f=document.getElementById("uForm"); f.style.display=f.style.display==="none"?"":"none"; return; }
+  var b=e.target.closest("[data-a]"); if(!b) return; var a=b.getAttribute("data-a"), id=b.getAttribute("data-id");
+  if(a==="nouveau") return formulaire();
+  if(a==="droits") return formulaire(id);
   if(!navigator.onLine) return toast("Internet est nécessaire",true);
   try{
-    if(a==="etat") await cloud(chemin()+"/"+b.getAttribute("data-id")+"/actif","PUT",b.getAttribute("data-v")==="1");
+    if(a==="etat") await cloud(chemin()+"/"+id+"/actif","PUT",!membres[id].actif);
     else {
-      var nom=document.getElementById("uNom").value.trim(), email=document.getElementById("uMail").value.trim().toLowerCase(), role=document.getElementById("uRole").value;
+      var nom=$u("uNom").value.trim(), email=$u("uMail").value.trim().toLowerCase(), adm=$u("uAdm").checked;
       if(!nom||!/^\S+@\S+\.\S+$/.test(email)) return toast("Nom et e-mail valides requis",true);
+      var dr=JSON.parse(JSON.stringify(droits)); dr.parametres={X:Object.assign({},(dr.parametres||{}).X,{v:true})}; dr.audit={X:Object.assign({},(dr.audit||{}).X,{c:true})};
+      var fiche={role:adm?"Administrateur":"Utilisateur",fonction:$u("uFonc").value.trim()||"Utilisateur",actif:edite?!!membres[edite].actif:true,email:email,nom:nom,droits:adm?null:dr};
       b.disabled=true;
-      var mdp=[...crypto.getRandomValues(new Uint8Array(18))].map(function(x){return (x%36).toString(36);}).join("");
-      var n=await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:signUp",{email:email,password:mdp,returnSecureToken:true});
-      try{ await cloud(chemin()+"/"+n.localId,"PUT",{role:role,actif:true,email:email,nom:nom}); await cloud("utilisateurs/"+n.localId,"PUT",{ecole:slugEcole()}); }
-      catch(x){ await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:delete",{idToken:n.idToken}); throw x; }
-      await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode",{requestType:"PASSWORD_RESET",email:email});
-      toast("Ajouté : un e-mail a été envoyé"); b.disabled=false; document.getElementById("uForm").style.display="none"; document.getElementById("uNom").value=document.getElementById("uMail").value="";
+      if(edite) await cloud(chemin()+"/"+edite,"PUT",fiche);
+      else{
+        var mdp=[...crypto.getRandomValues(new Uint8Array(18))].map(function(x){return (x%36).toString(36);}).join("");
+        var n=await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:signUp",{email:email,password:mdp,returnSecureToken:true});
+        try{ await cloud(chemin()+"/"+n.localId,"PUT",fiche); await cloud("utilisateurs/"+n.localId,"PUT",{ecole:slugEcole()}); }
+        catch(x){ await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:delete",{idToken:n.idToken}); throw x; }
+        await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode",{requestType:"PASSWORD_RESET",email:email});
+      }
+      b.disabled=false; $u("uForm").style.display="none"; toast("Enregistré");
     }
     liste();
   }catch(x){ b.disabled=false; toast(x.message==="EMAIL_EXISTS"?"Cet e-mail a déjà un compte":"Échec : "+x.message,true); }
 }
 window.openUsersAdmin=function(){
   var u=window.BALEDI_AUTH.current(); if(!u||u.role!=="Administrateur") return toast("Réservé à l’administrateur",true);
-  openModal("👥 Utilisateurs",'<div id="uBox"><p><b>Comptes utilisateurs</b></p><button type="button" class="btn" data-a="nouveau">＋ Nouvel utilisateur</button><div id="uForm" style="display:none"><div class="field"><label>Nom complet</label><input id="uNom"></div><div class="field"><label>Adresse e-mail</label><input id="uMail" type="email"></div><div class="field"><label>Rôle</label><select id="uRole">'+ROLES.map(function(r){return "<option>"+r+"</option>";}).join("")+'</select></div><p><button type="button" class="btn" data-a="add">Ajouter</button></p></div><div id="uListe">Chargement…</div></div>',true);
-  document.getElementById("uBox").onclick=action; liste();
+  openModal("👥 Utilisateurs",'<div id="uBox"><button type="button" class="btn" data-a="nouveau">＋ Nouvel utilisateur</button><div id="uForm" style="display:none"><div class="field"><label>Nom complet</label><input id="uNom"></div><div class="field"><label>Adresse e-mail</label><input id="uMail" type="email"></div><div class="field"><label>Fonction (choisir ou écrire)</label><input id="uFonc" list="uF"><datalist id="uF">'+F.map(function(f){return '<option value="'+f+'">';}).join("")+'</datalist></div><p><label><input type="checkbox" id="uAdm" style="width:auto"> Administrateur (tous les droits)</label></p><div id="uDroits"><div class="field"><label>Module</label><select id="uMod">'+MODS.map(function(m){return '<option value="'+m[0]+'">'+m[1]+"</option>";}).join("")+'</select></div><div id="uGrille"></div><p id="uResume"></p></div><p><button type="button" class="btn" data-a="save">Enregistrer</button></p></div><div id="uListe">Chargement…</div></div>',true);
+  $u("uBox").onclick=action;
+  $u("uBox").onchange=function(e){
+    if(e.target.id==="uMod") return grille();
+    if(e.target.id==="uAdm"){ $u("uDroits").style.display=e.target.checked?"none":""; return; }
+    var s=e.target.getAttribute("data-s"), o=e.target.getAttribute("data-o"); if(!s) return; var m=$u("uMod").value;
+    var x=(droits[m]=droits[m]||{}), y=(x[s]=x[s]||{});
+    if(e.target.checked){ y[o]=true; y.v=true; } else{ delete y[o]; if(o==="v") y={}; x[s]=y; }
+    if(!Object.keys(y).length) delete x[s]; if(!Object.keys(x).length) delete droits[m]; grille();
+  };
+  liste();
 };
 document.addEventListener("click",function(e){ if(e.target.closest("#usersBtn")){ e.preventDefault(); e.stopImmediatePropagation(); window.openUsersAdmin(); } },true);
 })();
@@ -5309,7 +5361,7 @@ box.onclick=async function(e){ if(e.target.id!=="paOk") return;
   if(!confirm("Passer à "+neuve+" ? Les paiements de "+an+" seront archivés. Tous les autres appareils doivent avoir tout envoyé.")) return;
   e.target.disabled=true;
   var copie={annee:an,date:today(),eleves:DB.students,paiements:DB.payments,frais:DB.fees,notes:(DB.settings.modules||{}).notes||[],dettes:DB.settings.dettes||{}};
-  try{ await cloud("ecoles/"+slugEcole()+"/data/archives/"+cle(an||today()),"PUT",copie); }catch(x){ e.target.disabled=false; return toast("Archive impossible : rien n'a été changé",true); }
+  try{ await cloud("ecoles/"+slugEcole()+"/s/X/archives/"+cle(an||today()),"PUT",copie); }catch(x){ e.target.disabled=false; return toast("Archive impossible : rien n'a été changé",true); }
   var a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([JSON.stringify(copie)],{type:"application/json"})); a.download="BALEDI_archive_"+an+".json"; a.click();
   var dettes={}, garde=[];
   DB.students.forEach(function(s){ var c=choix[s.id]||defaut(s,Number(DB.settings.seuil)||50); if(c.d==="Q") return;
@@ -5327,12 +5379,12 @@ box.onclick=async function(e){ if(e.target.id!=="paOk") return;
 var file=function(){ try{return JSON.parse(localStorage.getItem("BALEDI_AUDQ"))||[];}catch(e){return [];} };
 var envoi=false;
 async function vider(){ if(envoi||!navigator.onLine||!_charge) return; envoi=true;
-  try{ var q=file(); while(q.length){ var x=q[0]; try{ await cloud("ecoles/"+slugEcole()+"/data/audit/"+x.id,"PUT",{t:x.t,qui:x.qui,action:x.action,_m:{".sv":"timestamp"}}); }catch(e){ if(e.code!==401) break; } q=file().slice(1); localStorage.setItem("BALEDI_AUDQ",JSON.stringify(q)); } }finally{ envoi=false; } }
+  try{ var q=file(); while(q.length){ var x=q[0]; try{ await cloud("ecoles/"+slugEcole()+"/s/X/audit/"+x.id,"PUT",{t:x.t,qui:x.qui,action:x.action,_m:{".sv":"timestamp"}}); }catch(e){ if(e.code!==401) break; } q=file().slice(1); localStorage.setItem("BALEDI_AUDQ",JSON.stringify(q)); } }finally{ envoi=false; } }
 var au=window.audit; window.audit=function(a){ au.apply(this,arguments); var u=moi()||{}; var q=file(); q.push({id:Date.now()+"_"+Math.random().toString(36).slice(2,7),t:new Date().toISOString(),qui:u.name||"",action:String(a)}); localStorage.setItem("BALEDI_AUDQ",JSON.stringify(q.slice(-500))); setTimeout(vider,500); };
 setInterval(vider,30000);
 var pa=document.getElementById("audit"), jb=document.createElement("div"); jb.className="panel"; if(pa) pa.insertBefore(jb,pa.firstChild);
 async function journal(){ var u=moi(); jb.style.display=u&&(u.role==="Administrateur"||u.role==="Directeur")?"":"none"; if(jb.style.display) return;
-  try{ var r=await cloud("ecoles/"+slugEcole()+"/data/audit","GET",undefined,"&orderBy=%22_m%22&limitToLast=200")||{};
+  try{ var r=await cloud("ecoles/"+slugEcole()+"/s/X/audit","GET",undefined,"&orderBy=%22_m%22&limitToLast=200")||{};
     jb.innerHTML="<h3>Journal partagé (200 dernières actions)</h3>"+(Object.values(r).sort(function(a,b){return b._m-a._m;}).map(function(x){return "<p><small>"+esc(new Date(x.t).toLocaleString("fr-FR"))+" · "+esc(x.qui)+"</small><br>"+esc(x.action)+"</p>";}).join("")||"<p>Aucune action.</p>"); }
   catch(e){ jb.innerHTML="<p>Journal partagé disponible avec Internet.</p>"; } }
 var av=window.renderPage; window.renderPage=function(id){ var r=av.apply(this,arguments); if(id==="classes") passage(); if(id==="audit") journal(); return r; };
