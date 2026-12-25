@@ -369,6 +369,7 @@ img,select,input,textarea{max-width:100%}
 #finance{overflow-x:auto}
 @media(max-width:900px){#finance .two,#finance .stats{grid-template-columns:minmax(0,1fr)}}
 @media print{.app{padding-left:0}}
+#uForm .field{margin-bottom:14px}
 </style>
 <style>body:has(#bAttente) .main{padding-bottom:40px}body:has(#bAttente) #cRappel{bottom:32px!important}</style>
 </head>
@@ -629,11 +630,17 @@ img,select,input,textarea{max-width:100%}
         <div class="table-wrap" style="margin-top:14px"><table class="table"><thead><tr><th>Nom</th><th>Fonction</th><th>Section</th><th>Cours</th><th>Salaire</th><th>Statut</th><th>Actions</th></tr></thead><tbody id="employeeRows"></tbody></table></div>
       </div>
     </section>
+    <section id="users" class="page">
+      <div class="page-head">
+        <div><h1>Utilisateurs</h1><p>Comptes et droits d'accès.</p></div>
+        <div class="actions"><button type="button" class="btn" id="uNouveau">＋ Nouvel utilisateur</button></div>
+      </div>
+      <div class="panel"><div id="uListe">Chargement…</div></div>
+    </section>
     <section id="admin" class="page">
       <div class="page-head">
-        <div><h1>Administration</h1><p>Responsables et utilisateurs.</p></div>
+        <div><h1>Responsables</h1><p>Responsables de l’école.</p></div>
         <div class="actions">
-          <button class="btn light" id="usersBtn">👥 Utilisateurs</button>
           <button class="btn" id="adminAdd">＋ Responsable</button>
         </div>
       </div>
@@ -795,7 +802,8 @@ img,select,input,textarea{max-width:100%}
     <button class="nav-item" data-page="employees" data-title="Employés"><span class="nav-icon">♟</span>Employés</button>
     <button class="nav-item" data-page="finance" data-title="Finance"><span class="nav-icon">$</span>Finance</button>
     <div class="nav-label">Administration</div>
-    <button class="nav-item" data-page="admin" data-title="Administration"><span class="nav-icon">⚙</span>Administration</button>
+    <button class="nav-item" data-page="users" data-title="Utilisateurs"><span class="nav-icon">👥</span>Utilisateurs</button>
+    <button class="nav-item" data-page="admin" data-title="Responsables"><span class="nav-icon">👔</span>Responsables</button>
     <button class="nav-item" data-page="options" data-title="Options secondaire"><span class="nav-icon">🎓</span>Options</button>
     <button class="nav-item" data-page="presence" data-title="Présences personnel"><span class="nav-icon">◷</span>Présences pers.</button>
     <button class="nav-item" data-page="presenceEleves" data-title="Présences élèves"><span class="nav-icon">☑</span>Présences élèves</button>
@@ -3718,6 +3726,7 @@ function renderPage(id){
     photos: renderPhotos,
     employees: renderEmployees,
     tasks: renderTasks,
+    users: () => window.renderUsers && window.renderUsers(),
     admin: renderAdmin,
     options: renderOptions,
     presence: renderPresence,
@@ -3944,7 +3953,7 @@ function applyAccessAndRefresh(){
       dashboard:"students_view", inscription:"students_view", classes:"students_view",
       fees:"fees_view", payments:"payments_view", debtors:"debtors_view",
       contacts:"contacts_view", photos:"photos_view",
-      employees:"employees_view", tasks:"tasks_view_own", admin:"users_manage", options:"options_manage",
+      employees:"employees_view", tasks:"tasks_view_own", users:"users_manage", admin:"users_manage", options:"options_manage",
       presence:"presence_view", presenceEleves:"presence_view",
       historiqueUser:"audit_view", corbeille:"trash_view",
       finance:"finance_view", reports:"reports_view", rapportsMensuels:"reports_view",
@@ -3983,7 +3992,7 @@ function init(){
     $("newExpense").onclick = () => expenseForm();
     $("adminAdd").onclick = () => adminForm();
     $("markPresence").onclick = markPresence;
-    $("usersBtn").onclick = openUsersAdmin;
+    
     $("newTask").onclick = () => taskForm();
     $("newOption").onclick = newOptionForm;
     $("openExtraFees").onclick = openExtraFees;
@@ -4994,7 +5003,7 @@ var DOSSIERS=[["🎓 Élèves",["inscription","classes","contacts","photos","mod
 ["💰 Finances",["fees","payments","debtors","modRelances","finance","modStock"]],
 ["👥 Personnel",["employees","presence","tasks"]],
 ["📊 Rapports",["reports","rapportsMensuels","bilanMensuel","bilanAnnuel","palmares"]],
-["⚙️ Administration",["admin","settings","audit","historiqueUser","corbeille"]]];
+["⚙️ Administration",["users","admin","settings","audit","historiqueUser","corbeille"]]];
 var st=document.createElement("style");
 st.textContent=".nav-scroll details summary{cursor:pointer;padding:12px;font-weight:700}.nav-scroll details .nav-item{padding-left:24px}#payments.caisse-on>:not(#cTabs):not(#cBox){display:none!important}#cBox td,#cBox th{padding:6px;border-bottom:1px solid #e2e8f0;text-align:right}#cBox input{width:110px}";
 document.head.appendChild(st);
@@ -5169,18 +5178,20 @@ function grille(){
 function formulaire(id){
   edite=id||null; var x=membres[id]||{}; droits=JSON.parse(JSON.stringify(x.droits||{}));
   if(droits.parametres&&droits.parametres.X&&!droits.parametres.X.m) delete droits.parametres; if(droits.audit&&droits.audit.X&&!droits.audit.X.v) delete droits.audit;
-  $u("uForm").style.display=""; $u("uNom").value=x.nom||""; $u("uMail").value=x.email||""; $u("uMail").disabled=!!id; $u("uFonc").value=x.fonction||""; $u("uAdm").checked=x.role==="Administrateur"; $u("uDroits").style.display=$u("uAdm").checked?"none":""; grille(); $u("uForm").scrollIntoView();
+  $u("uForm").style.display=""; $u("uNom").value=x.nom||""; $u("uMail").value=x.email||""; $u("uMail").disabled=!!id; $u("uFonc").value=x.fonction||""; $u("uAdm").checked=x.role==="Administrateur"; $u("uDroits").style.display=$u("uAdm").checked?"none":""; grille();
 }
 async function liste(){
   try{ membres=await cloud(chemin())||{}; var u=window.BALEDI_AUTH.current();
-    $u("uListe").innerHTML=Object.keys(membres).map(function(id){ var x=membres[id];
-      return "<p><b>"+esc(x.nom||"")+"</b> · "+esc(x.fonction||x.role)+(x.actif?"":" (désactivé)")+"<br>"+esc(x.email||"")+(id===u.id?"":'<br><button type="button" class="btn light small" data-a="droits" data-id="'+escAttr(id)+'">Droits</button> <button type="button" class="btn light small" data-a="etat" data-id="'+escAttr(id)+'">'+(x.actif?"Désactiver":"Réactiver")+"</button>")+"</p>"; }).join("");
+    var lignes=Object.keys(membres).map(function(id){ var x=membres[id];
+      return "<tr><td><b>"+esc(x.nom||"")+"</b></td><td>"+esc(x.fonction||x.role||"")+"</td><td>"+esc(x.email||"")+'</td><td><span class="badge '+(x.actif?'ok">Actif':'bad">Désactivé')+'</span></td><td class="admin-table-actions">'+(id===u.id?"—":'<button type="button" class="btn light small" data-a="droits" data-id="'+escAttr(id)+'">Droits</button> <button type="button" class="btn light small" data-a="etat" data-id="'+escAttr(id)+'">'+(x.actif?"Désactiver":"Réactiver")+"</button>")+"</td></tr>"; }).join("");
+    $u("uListe").innerHTML='<div class="table-wrap"><table class="table"><thead><tr><th>Nom</th><th>Fonction</th><th>E-mail</th><th>État</th><th>Actions</th></tr></thead><tbody>'+(lignes||'<tr><td colspan="5" class="empty">Aucun utilisateur.</td></tr>')+"</tbody></table></div>";
   }catch(e){ $u("uListe").textContent="Liste disponible avec Internet."; }
 }
 async function action(e){
   var b=e.target.closest("[data-a]"); if(!b) return; var a=b.getAttribute("data-a"), id=b.getAttribute("data-id");
-  if(a==="nouveau") return formulaire();
-  if(a==="droits") return formulaire(id);
+  if(a==="nouveau") return ouvrir();
+  if(a==="annuler") return closeModal();
+  if(a==="droits") return ouvrir(id);
   if(!navigator.onLine) return toast("Internet est nécessaire",true);
   try{
     if(a==="etat") await cloud(chemin()+"/"+id+"/actif","PUT",!membres[id].actif);
@@ -5198,14 +5209,14 @@ async function action(e){
         catch(x){ await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:delete",{idToken:n.idToken}); throw x; }
         await appelAuth("https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode",{requestType:"PASSWORD_RESET",email:email});
       }
-      b.disabled=false; $u("uForm").style.display="none"; toast("Enregistré");
+      b.disabled=false; closeModal(); toast("Enregistré");
     }
     liste();
   }catch(x){ b.disabled=false; toast(x.message==="EMAIL_EXISTS"?"Cet e-mail a déjà un compte":"Échec : "+x.message,true); }
 }
-window.openUsersAdmin=function(){
+function ouvrir(id){
   var u=window.BALEDI_AUTH.current(); if(!u||u.role!=="Administrateur") return toast("Réservé à l’administrateur",true);
-  openModal("👥 Utilisateurs",'<div id="uBox"><button type="button" class="btn" data-a="nouveau">＋ Nouvel utilisateur</button><div id="uForm" style="display:none"><div class="field"><label>Nom complet</label><input id="uNom"></div><div class="field"><label>Adresse e-mail</label><input id="uMail" type="email"></div><div class="field"><label>Fonction (choisir ou écrire)</label><input id="uFonc" list="uF"><datalist id="uF">'+F.map(function(f){return '<option value="'+f+'">';}).join("")+'</datalist></div><p><label><input type="checkbox" id="uAdm" style="width:auto"> Administrateur (tous les droits)</label></p><div id="uDroits"><div class="field"><label>Module</label><select id="uMod">'+MODS.map(function(m){return '<option value="'+m[0]+'">'+m[1]+"</option>";}).join("")+'</select></div><div id="uGrille"></div><p id="uResume"></p></div><p><button type="button" class="btn" data-a="save">Enregistrer</button></p></div><div id="uListe">Chargement…</div></div>',true);
+  openModal(id?"✏️ Droits de l’utilisateur":"👤 Nouvel utilisateur",'<div id="uBox"><div id="uForm"><div class="field"><label>Nom complet</label><input id="uNom"></div><div class="field"><label>Adresse e-mail</label><input id="uMail" type="email"></div><div class="field"><label>Fonction (choisir ou écrire)</label><input id="uFonc" list="uF"><datalist id="uF">'+F.map(function(f){return '<option value="'+f+'">';}).join("")+'</datalist></div><p><label><input type="checkbox" id="uAdm" style="width:auto"> Administrateur (tous les droits)</label></p><div id="uDroits"><div class="field"><label>Module</label><select id="uMod">'+MODS.map(function(m){return '<option value="'+m[0]+'">'+m[1]+"</option>";}).join("")+'</select></div><div id="uGrille"></div><p id="uResume"></p></div><div class="modal-actions"><button type="button" class="btn light" data-a="annuler">Annuler</button><button type="button" class="btn" data-a="save">Enregistrer</button></div></div></div>',true);
   $u("uBox").onclick=action;
   $u("uBox").onchange=function(e){
     if(e.target.id==="uMod") return grille();
@@ -5215,9 +5226,16 @@ window.openUsersAdmin=function(){
     if(e.target.checked){ y[o]=true; y.v=true; } else{ delete y[o]; if(o==="v") y={}; x[s]=y; }
     if(!Object.keys(y).length) delete x[s]; if(!Object.keys(x).length) delete droits[m]; grille();
   };
-  liste();
+  formulaire(id);
+}
+function estAdmin(){ var u=window.BALEDI_AUTH.current(); return !!u&&u.role==="Administrateur"; }
+window.renderUsers=function(){
+  $u("uNouveau").style.display=estAdmin()?"":"none";
+  if(!estAdmin()){ $u("uListe").textContent="Réservé à l’administrateur."; return; }
+  $u("uListe").onclick=action; liste();
 };
-document.addEventListener("click",function(e){ if(e.target.closest("#usersBtn")){ e.preventDefault(); e.stopImmediatePropagation(); window.openUsersAdmin(); } },true);
+window.openUsersAdmin=function(){ showPage("users"); };
+$u("uNouveau").onclick=function(){ if(estAdmin()) ouvrir(); };
 })();
 </script>
 <script>
