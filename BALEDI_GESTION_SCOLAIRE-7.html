@@ -9,6 +9,28 @@
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#2855DE">
 <link rel="apple-touch-icon" href="baledi-ecole-192.png">
+<script>/* BALEDI : proposition d'installation à chaque ouverture */
+(function(){
+  if(matchMedia('(display-mode: standalone)').matches||navigator.standalone) return;
+  var evt=null,box=null;
+  addEventListener('beforeinstallprompt',function(e){e.preventDefault();evt=e;});
+  addEventListener('appinstalled',function(){if(box)box.remove();});
+  addEventListener('DOMContentLoaded',function(){
+    box=document.createElement('div');
+    box.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;max-width:420px;margin:auto;z-index:100000;background:#101B32;color:#fff;border-radius:14px;padding:14px;display:flex;gap:10px;align-items:center;box-shadow:0 8px 24px rgba(0,0,0,.35);font:600 14px sans-serif';
+    box.innerHTML='<span style="flex:1">Installer BALEDI École sur cet appareil</span><button type="button" style="background:#2855DE;color:#fff;border:0;border-radius:8px;padding:10px 14px;font-weight:700">Installer</button><button type="button" aria-label="Fermer" style="background:none;border:0;color:#fff;font-size:22px">×</button>';
+    var b=box.querySelectorAll('button');
+    b[0].onclick=function(){
+      if(evt){evt.prompt();evt.userChoice.then(function(r){if(r.outcome==='accepted')box.remove();});evt=null;}
+      else alert(/iphone|ipad|ipod/i.test(navigator.userAgent)?"Dans Safari : bouton Partager, puis « Sur l'écran d'accueil ».":"Ouvrez le menu ⋮ de Chrome, puis « Installer l'application » ou « Ajouter à l'écran d'accueil ». Si elle est déjà installée, ouvrez-la depuis vos applications.");
+    };
+    b[1].onclick=function(){box.remove();};
+    document.documentElement.appendChild(box);
+    var st=document.createElement('style');st.textContent='@media print{.baledi-install{display:none!important}}';document.head.appendChild(st);
+    box.className='baledi-install';
+  });
+})();
+</script>
 <script>
 /* L'application installée s'ouvre sans « ?school= » : on reprend la dernière école de cet appareil */
 (function(){ try{ var s=new URLSearchParams(location.search).get("school"); if(s) localStorage.setItem("BALEDI_ECOLE",s);
