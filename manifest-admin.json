@@ -1,0 +1,39 @@
+{
+  "id": "baledi-super-admin-2",
+  "name": "BALEDI SUPER ADMIN",
+  "short_name": "BALEDI Admin",
+  "description": "Administration centrale BALEDI : établissements, licences, paiements, abonnements, essais gratuits, assistance, rapports et paramètres.",
+  "lang": "fr",
+  "start_url": "./index.html?app=admin",
+  "scope": "./index.html",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#2855DE",
+  "background_color": "#101B32",
+  "icons": [
+    {
+      "src": "baledi-admin-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "baledi-admin-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "baledi-admin-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "baledi-admin-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
