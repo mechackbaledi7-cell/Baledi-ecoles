@@ -148,6 +148,12 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
 </style>
 </head>
 <body>
+<style>@media(max-width:600px){
+  .table{min-width:0}.table thead{display:none}.table,.table tbody,.table tr,.table td{display:block;width:100%}
+  .table tr{border-bottom:6px solid var(--bg-body);padding:6px 0}
+  .table td{display:flex;justify-content:space-between;align-items:center;gap:12px;border:0;padding:6px 15px;text-align:right;overflow-wrap:anywhere}
+  .table td::before{content:attr(data-label);font-size:10px;text-transform:uppercase;font-weight:700;color:var(--text-muted);text-align:left}
+  .table td[colspan]{justify-content:center}}</style>
 <div class="toast-container" id="toast-container"></div>
 <div id="login-screen">
   <div class="login-box">
@@ -247,7 +253,7 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
   <div class="card"><div class="card-body">
     <div class="form-group"><label>École</label><select id="pay-ecole" class="form-control" onchange="majPaiement()"><option value="">Sélectionner une école</option></select></div>
     <div class="form-group"><label>Montant ($)</label><input type="number" id="pay-montant" class="form-control" placeholder="Ex: 150" min="0.01" step="0.01"></div>
-    <div class="form-group"><label>À partir du mois</label><input type="month" id="pay-debut" class="form-control"></div>
+    <div class="form-group"><label>À partir du</label><input type="date" id="pay-debut" class="form-control"></div>
     <p id="pay-info" style="font-size:12px;color:var(--text-muted);margin-bottom:12px"></p>
     <button class="btn btn-success" style="width:100%;justify-content:center" onclick="enregistrerPaiement()">Valider le paiement</button>
   </div></div>
@@ -263,7 +269,7 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
     <button class="btn btn-primary" onclick="openModal('modal-add-contrat')"><i class="fa-solid fa-plus"></i> Nouveau</button>
   </div>
   <div class="card table-wrap">
-    <table class="table"><thead><tr><th>École</th><th>Date</th><th>Statut</th></tr></thead><tbody id="contrats-table-body"></tbody></table>
+    <table class="table"><thead><tr><th>École</th><th>Date</th><th>Statut</th><th>Action</th></tr></thead><tbody id="contrats-table-body"></tbody></table>
   </div>
 </section>
 
@@ -328,6 +334,7 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
     <div class="form-group"><label>Nom de l'entreprise</label><input type="text" id="set-nom" class="form-control"></div>
     <div class="form-group"><label>Prix de la licence ($)</label><input type="number" id="set-prix" class="form-control" min="0.01" step="0.01"></div>
 <div class="form-group"><label>Numéro WhatsApp Support BALEDI</label><input type="text" id="set-support-phone" class="form-control" placeholder="Ex: +243977300472"></div>
+    <div class="form-group"><label>Conditions du contrat (une par ligne)</label><textarea id="set-conditions" class="form-control" rows="8"></textarea></div>
     <div class="form-group"><label>Nom du fichier école (pour le lien)</label><input type="text" id="set-fichier" class="form-control" placeholder="BALEDI_GESTION_SCOLAIRE.html"></div>
     <button class="btn btn-primary" onclick="sauvegarderParametres()">Enregistrer</button>
   </div></div>
@@ -336,6 +343,8 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
     <div class="card-body">
       <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">Exportez l'intégralité des données au format JSON.</p>
       <button class="btn btn-ghost" onclick="exportData()"><i class="fa-solid fa-file-export"></i> Exporter les données (JSON)</button>
+      <button class="btn btn-ghost" style="margin-top:8px" onclick="document.getElementById('fichier-restauration').click()"><i class="fa-solid fa-file-import"></i> Restaurer une sauvegarde</button>
+      <input type="file" id="fichier-restauration" accept=".json,application/json" style="display:none" onchange="restaurerSauvegarde(this)">
     </div>
   </div>
 </section>
@@ -459,6 +468,13 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
   </div>
 </div>
 
+<script>/* BALEDI : libellés des fiches sur téléphone */
+document.querySelectorAll('.table').forEach(function(t){
+  var noms=[].map.call(t.querySelectorAll('thead th'),function(h){return h.textContent;}), corps=t.tBodies[0];
+  function poser(){ [].forEach.call(corps.rows,function(r){ [].forEach.call(r.cells,function(c,i){ if(!c.colSpan||c.colSpan===1) c.setAttribute('data-label',noms[i]||''); }); }); }
+  new MutationObserver(poser).observe(corps,{childList:true}); poser();
+});
+</script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script type="module">
 // ==========================================
@@ -509,23 +525,25 @@ function generateSlug(nom) {
 // ========== LICENCE PAR ÉCOLE ==========
 const prixDe = e => Number(e && e.prixLicence) || Number(appData.settings.prixLicence) || 300;
 const mensualiteDe = e => Math.round(prixDe(e) * 10) / 100;
-const dernierJour = (an, mois) => an + '-' + String(mois).padStart(2, '0') + '-' + String(new Date(an, mois, 0).getDate()).padStart(2, '0');
-function moisDebut(e) {
-  const d = new Date(); let an = d.getFullYear(), mois = d.getMonth() + 1;
+// Un mois payé va du jour de départ à la veille du même jour, le mois suivant (16/12 → 15/01).
+const enIso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const lireDate = f => new Date(Number(f.slice(0, 4)), Number(f.slice(5, 7)) - 1, Number(f.slice(8, 10)));
+function plusMois(d, n) { const r = new Date(d.getFullYear(), d.getMonth() + n, 1); r.setDate(Math.min(d.getDate(), new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate())); return r; }
+// Date de départ proposée : lendemain de la fin actuelle si elle n'est pas passée, sinon aujourd'hui.
+function dateDebutProposee(e) {
+  const auj = new Date(new Date().toDateString());
   const f = e.dateFin || e.dateFinEssai || '';
-  if (/^\d{4}-\d\d-\d\d$/.test(f) && new Date(f + 'T23:59:59') >= d) { an = Number(f.slice(0, 4)); mois = Number(f.slice(5, 7)) + 1; if (mois > 12) { mois = 1; an++; } }
-  return an + '-' + String(mois).padStart(2, '0');
+  if (/^\d{4}-\d\d-\d\d$/.test(f) && lireDate(f) >= auj) { const d = lireDate(f); d.setDate(d.getDate() + 1); return enIso(d); }
+  return enIso(auj);
 }
-// Date de fin obtenue avec nbMois payés à partir de « debut » (AAAA-MM). Juillet et août offerts ne sont pas décomptés.
+// Juillet et août offerts : ils sont sautés et ne sont pas décomptés.
 function finApres(debut, nbMois, eteOffert) {
-  let an = Number(debut.slice(0, 4)), mois = Number(debut.slice(5, 7)), reste = nbMois, fin = '';
-  while (reste > 0) {
-    if (!(eteOffert && (mois === 7 || mois === 8))) reste--;
-    fin = dernierJour(an, mois);
-    mois++; if (mois > 12) { mois = 1; an++; }
-  }
-  if (eteOffert && (mois === 7 || mois === 8)) fin = dernierJour(an, 8);
-  return fin;
+  const ete = d => eteOffert && (d.getMonth() === 6 || d.getMonth() === 7);
+  let d0 = lireDate(debut); if (ete(d0)) d0 = new Date(d0.getFullYear(), 8, 1);
+  let k = 0;
+  for (let i = 0; i < nbMois; i++) { k++; while (ete(plusMois(d0, k))) k++; }
+  const fin = plusMois(d0, k); fin.setDate(fin.getDate() - 1);
+  return enIso(fin);
 }
 function calculPaiement(e, montant) {
   const total = (Number(e.avance) || 0) + montant;
@@ -546,7 +564,7 @@ window.annulerPaiement = function(id) {
   if (paiementsDe(t).some(x => x.id > t.id)) return showToast('Annulez d\'abord le paiement le plus récent de cette école.', 'error');
   const e = appData.ecoles.find(x => t.ecoleId ? x.id === t.ecoleId : x.nom === t.ecoleNom);
   const ancien = !t.avant;
-  if (!confirm('Annuler le paiement de ' + t.montant + ' $ (' + t.ecoleNom + ') ?' + (ancien ? '\n\nAncien paiement : la date de fin ne sera PAS changée. Vérifiez-la avec « Modifier ».' : ''))) return;
+  if (!confirm('Annuler le paiement de ' + t.montant + ' $ (' + t.ecoleNom + ') ?' + (ancien ? '\n\nAncien paiement : la date de fin ne sera PAS changée. Vérifiez-la avec « Modifier ».' : '\n\nL\'école reviendra à sa date d\'avant : ' + (t.avant.dateFin ? dateFr(t.avant.dateFin) : 'aucune licence') + '.'))) return;
   if (e) {
     e.paye = Math.max(0, (Number(e.paye) || 0) - Number(t.montant || 0));
     if (!ancien) {
@@ -554,6 +572,8 @@ window.annulerPaiement = function(id) {
       // On ne remet l'ancienne date / l'ancien statut que s'ils n'ont pas été changés à la main depuis
       if ((e.dateFin || '') === (t.apres.dateFin || '')) e.dateFin = t.avant.dateFin || null;
       if (e.statut === t.apres.statut) e.statut = t.avant.statut;
+      // Aucune date avant le paiement : l'école est expirée et bloquée
+      if (!e.dateFin && !(e.dateFinEssai && /essai/i.test(e.statut)) && estActive(e.statut)) e.statut = 'Expirée';
       (t.avant.essais || []).forEach(i => { const x = appData.essaisGratuits.find(y => y.id === i); if (x) { x.statut = 'En cours'; delete x.termineAt; } });
     }
   }
@@ -593,13 +613,46 @@ window.recuPaiement = function(id) {
   document.body.appendChild(box);
 };
 
+const CONDITIONS_MODELE = [
+  'Le contrat couvre une année scolaire de dix mois, de septembre à juin.',
+  'La licence se paie en une fois ou par mensualités, au début de chaque mois.',
+  'Sans paiement, l\'accès est suspendu à la date de fin ; les données de l\'école sont conservées.',
+  'Les données saisies par l\'école lui appartiennent et restent confidentielles.',
+  'L\'école est responsable des comptes et des mots de passe de ses utilisateurs.',
+  'Le fournisseur assure l\'assistance technique par téléphone et WhatsApp.',
+  'Chaque partie peut mettre fin au contrat avec un préavis de 30 jours ; les mois déjà payés ne sont pas remboursés.'
+].join('\n');
+window.voirContrat = function(id) {
+  const c = appData.contrats.find(x => x.id === id); if (!c) return;
+  const e = appData.ecoles.find(x => x.nom === c.ecole);
+  if (!e) return showToast('École introuvable (renommée ou supprimée).', 'error');
+  const societe = appData.settings.nomEntreprise || 'BALEDI';
+  const conditions = String(appData.settings.conditions || CONDITIONS_MODELE).split('\n').filter(x => x.trim());
+  const corps = '<h2 style="text-align:center;font-size:17px">CONTRAT DE LICENCE ' + esc(societe) + '</h2>' +
+    '<p style="margin:12px 0">Entre <b>' + esc(societe) + '</b> (le fournisseur) et <b>' + esc(e.nom) + '</b>, ' + esc(e.ville || '') + ' (l\'école).</p>' +
+    '<p>Licence annuelle : <b>' + money(prixDe(e)) + ' $</b><br>Mensualité : <b>' + money(mensualiteDe(e)) + ' $</b><br>Juillet et août : <b>' + (e.juilletAout === 'offerts' ? 'offerts' : 'payants') + '</b><br>Date du contrat : <b>' + esc(dateFr(c.date)) + '</b></p>' +
+    '<ol style="margin:12px 0 12px 18px">' + conditions.map(x => '<li style="margin-bottom:6px">' + esc(x) + '</li>').join('') + '</ol>' +
+    '<div style="display:flex;justify-content:space-between;margin-top:30px;min-height:70px"><span>Pour ' + esc(societe) + '</span><span>Pour l\'école</span></div>';
+  const vieux = $('contrat-box'); if (vieux) vieux.remove();
+  const box = document.createElement('div'); box.id = 'contrat-box'; box.className = 'modal-overlay active';
+  box.innerHTML = '<div class="modal-box" style="max-width:560px;font-size:13px"><div id="contrat-feuille">' + corps + '</div><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="btn btn-ghost" data-a="fermer">Fermer</button><button class="btn btn-primary" data-a="imprimer">Imprimer / PDF</button></div></div>';
+  box.querySelector('[data-a="fermer"]').onclick = () => box.remove();
+  box.querySelector('[data-a="imprimer"]').onclick = () => {
+    const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;width:0;height:0;border:0'; document.body.appendChild(f);
+    f.contentDocument.write('<meta charset="utf-8"><title>Contrat</title><body style="font-family:Arial,sans-serif;font-size:13px;margin:30px">' + $('contrat-feuille').innerHTML + '</body>');
+    f.contentDocument.close();
+    setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }, 300);
+  };
+  document.body.appendChild(box);
+};
+
 window.majMensualite = function(pre) {
   const prix = Number($(pre + '-prix').value);
   $(pre + '-mensualite').textContent = prix > 0 ? 'Mensualité : ' + money(prix / 10) + ' $' : '';
 };
 window.majPaiement = function() {
   const e = appData.ecoles.find(x => String(x.id) === $('pay-ecole').value);
-  $('pay-debut').value = e ? moisDebut(e) : '';
+  $('pay-debut').value = e ? dateDebutProposee(e) : '';
   $('pay-info').textContent = e ? 'Mensualité : ' + money(mensualiteDe(e)) + ' $ · Licence annuelle : ' + money(prixDe(e)) + ' $' + (Number(e.avance) ? ' · Avance : ' + money(e.avance) + ' $' : '') : '';
 };
 
@@ -697,7 +750,36 @@ async function loadData() {
   }
 }
 
-async function saveData(actionMessage) {
+const donneesVides = () => ({ ecoles: [], prospects: [], utilisateurs: [], tickets: [], contrats: [], essaisGratuits: [], notifications: [], transactions: [], auditLog: [], settings: { ...DEFAULT_SETTINGS } });
+let _file = Promise.resolve(), _generation = 0, _enCours = 0;
+const revisionServeur = async () => Number(await base('/superadmin/revision.json')) || 0;
+async function recharger() {
+  const data = await base(FIREBASE_ADMIN_PATH);
+  appData = donneesVides(); appData = normalizeData(data); _generation++;
+  updateBrand(); renderAll();
+}
+// true si cet appareil a la dernière version ; sinon recharge et renvoie false
+async function aJour() {
+  try {
+    if (await revisionServeur() === (Number(appData.revision) || 0)) return true;
+    await recharger();
+    showToast('Données modifiées sur un autre appareil : liste mise à jour. Refaites votre action.', 'error');
+  } catch (e) { showToast('Vérification impossible. Vérifiez Internet.', 'error'); }
+  return false;
+}
+// Les enregistrements passent un par un
+function saveData(actionMessage) {
+  const generation = _generation; _enCours++;
+  _file = _file.then(() => generation === _generation ? enregistrer(actionMessage) : showToast('Action non enregistrée (liste mise à jour). Refaites-la.', 'error'))
+    .catch(e => console.error(e)).finally(() => { _enCours--; });
+  return _file;
+}
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !_charge || _enCours || !auth.currentUser) return;
+  try { if (await revisionServeur() !== (Number(appData.revision) || 0) && !_enCours) { await recharger(); showToast('Données mises à jour.', 'info'); } } catch (e) {}
+});
+
+async function enregistrer(actionMessage) {
   if (!_charge) { showToast('Liste non chargée : rien n\'est enregistré. Vérifiez Internet et rechargez la page.', 'error'); return; }
   if (expirer()) showToast('Date de fin dépassée : école marquée Expirée. Modifiez la date pour réactiver.', 'error');
   if (actionMessage) {
@@ -706,7 +788,14 @@ async function saveData(actionMessage) {
   }
   try { localStorage.setItem('baledi_admin_ecoles', JSON.stringify(appData)); } catch (e) {}
   try {
-    await base(FIREBASE_ADMIN_PATH, 'PUT', appData);
+    const serveur = await revisionServeur();
+    if (serveur !== (Number(appData.revision) || 0)) {
+      await recharger();
+      showToast('NON enregistré : données modifiées sur un autre appareil. La liste est à jour, refaites votre action.', 'error');
+      return;
+    }
+    appData.revision = serveur + 1;
+    try { await base(FIREBASE_ADMIN_PATH, 'PUT', appData); } catch (e) { appData.revision = serveur; throw e; }
     const support = numeroWa(appData.settings.supportPhone);
     const annonces = appData.notifications.filter(n => n.envoyee).slice(-5).map(n => ({ id: n.id, date: n.date, titre: n.titre, message: n.message }));
     await Promise.all(appData.ecoles.filter(e => e.slug).map(e => Promise.all([base('/ecoles/' + e.slug + '/info/support.json', 'PUT', support), base('/ecoles/' + e.slug + '/info/annonces.json', 'PUT', annonces), base('/ecoles/' + e.slug + '/info/actif.json', 'PUT', estActive(e.statut)), base('/ecoles/' + e.slug + '/info/finLe.json', 'PUT', finDe(e) || null), base('/ecoles/' + e.slug + '/info/expire.json', 'PUT', finDe(e) ? new Date(finDe(e) + 'T23:59:59').getTime() : null)])));
@@ -929,7 +1018,7 @@ function renderTickets() {
 
 function renderContrats() {
   const t = $('contrats-table-body');
-  t.innerHTML = appData.contrats.length ? appData.contrats.map(c => '<tr><td><strong>' + esc(c.ecole) + '</strong></td><td>' + esc(c.date) + '</td><td><span class="badge success">Signé</span></td></tr>').join('') : '<tr><td colspan="3" class="empty-state">Aucun contrat.</td></tr>';
+  t.innerHTML = appData.contrats.length ? appData.contrats.map(c => '<tr><td><strong>' + esc(c.ecole) + '</strong></td><td>' + esc(c.date) + '</td><td><span class="badge success">Signé</span></td><td><button class="btn btn-primary btn-sm" onclick="voirContrat(' + Number(c.id) + ')">Voir</button></td></tr>').join('') : '<tr><td colspan="4" class="empty-state">Aucun contrat.</td></tr>';
 }
 
 function renderEssais() {
@@ -989,6 +1078,7 @@ window.ajouterEcole = async function() {
   const id = Date.now();
   const nouvelleEcole = { prixLicence, juilletAout, id, nom, ville, phone, slug, statut: 'Essai', paye: 0, dateDebutEssai: new Date().toLocaleDateString('fr-FR'), dateFin: fin || null, createdAt: new Date().toISOString() };
 
+  if (!(await aJour())) return;
   showToast('Création de l\'espace et du compte administrateur...', 'info');
   const resultat = await creerEspaceEcole(slug, nom, ville, phone);
   if (!resultat.ok) return showToast('École non créée : ' + resultat.error, 'error');
@@ -1077,6 +1167,7 @@ window.convertirProspect = async function(id) {
   const p = appData.prospects.find(x => x.id === id); if (!p) return;
   if (appData.ecoles.some(e => e.nom === p.nom)) return showToast('Une école avec ce nom existe déjà.', 'error');
   const slug = generateSlug(p.nom); if (!slug) return showToast('Nom invalide.', 'error');
+  if (!(await aJour())) return;
   showToast('Création de l\'espace école...', 'info');
   const espaceOk = await creerEspaceEcole(slug, p.nom, p.ville || 'À définir');
   if (!espaceOk.ok) return showToast('École non créée : ' + espaceOk.error, 'error');
@@ -1097,8 +1188,8 @@ window.enregistrerPaiement = function() {
   if (!ecoleId || !Number.isFinite(montant) || montant <= 0) return showToast('Sélectionnez une école et un montant valide.', 'error');
   const ecole = appData.ecoles.find(e => String(e.id) === String(ecoleId));
   if (!ecole) return showToast('École introuvable.', 'error');
-  const debut = $('pay-debut').value || moisDebut(ecole);
-  if (!/^\d{4}-\d\d$/.test(debut)) return showToast('Choisissez le premier mois payé.', 'error');
+  const debut = $('pay-debut').value || dateDebutProposee(ecole);
+  if (!/^\d{4}-\d\d-\d\d$/.test(debut)) return showToast('Choisissez la date de départ.', 'error');
   const { nbMois, avance } = calculPaiement(ecole, montant);
   let fin = '';
   if (nbMois > 0) { fin = finApres(debut, nbMois, ecole.juilletAout === 'offerts'); if (ecole.dateFin && ecole.dateFin > fin) fin = ecole.dateFin; }
@@ -1174,6 +1265,7 @@ window.envoyerNotif = function() {
 // ========== PARAMÈTRES ==========
 function renderParametres() {
   $('set-nom').value = appData.settings.nomEntreprise || '';
+  $('set-conditions').value = appData.settings.conditions || CONDITIONS_MODELE;
   $('set-prix').value = appData.settings.prixLicence || 300;
   $('set-support-phone').value = appData.settings.supportPhone || '+243977300472';
   $('set-fichier').value = appData.settings.fichierEcole || 'BALEDI_GESTION_SCOLAIRE.html';
@@ -1182,8 +1274,25 @@ function renderParametres() {
 window.sauvegarderParametres = function() {
   const nom = $('set-nom').value.trim(); const prix = Number($('set-prix').value); const fichier = $('set-fichier').value.trim(); const supportPhone = $('set-support-phone').value.trim();
   if (!nom || !Number.isFinite(prix) || prix <= 0) return showToast('Valeurs invalides.', 'error');
+  appData.settings.conditions = $('set-conditions').value.trim();
   appData.settings.nomEntreprise = nom; appData.settings.prixLicence = prix; appData.settings.fichierEcole = fichier || 'BALEDI_GESTION_SCOLAIRE.html'; appData.settings.supportPhone = supportPhone || '+243977300472';
   updateBrand(); saveData('A modifié les paramètres');
+};
+
+window.restaurerSauvegarde = async function(champ) {
+  const fichier = champ.files[0]; champ.value = ''; if (!fichier) return;
+  if (!_charge) return showToast('Liste non chargée : vérifiez Internet et rechargez la page.', 'error');
+  let copie;
+  try { copie = JSON.parse(await fichier.text()); } catch (e) { return showToast('Fichier illisible.', 'error'); }
+  if (!copie || !Array.isArray(copie.ecoles) || !copie.settings || !copie.ecoles.every(e => e && e.nom && /^[a-z0-9_]+$/.test(e.slug || ''))) return showToast('Ce fichier n\'est pas une sauvegarde BALEDI.', 'error');
+  if (!(await aJour())) return;
+  const perdues = appData.ecoles.filter(e => !copie.ecoles.some(c => c.slug === e.slug)).map(e => e.nom);
+  if (!confirm('Restaurer « ' + fichier.name + ' » ?\n\nLa sauvegarde contient ' + copie.ecoles.length + ' école(s) et ' + (copie.transactions || []).length + ' paiement(s).\nVos données actuelles (' + appData.ecoles.length + ' école(s), ' + appData.transactions.length + ' paiement(s)) seront remplacées, et les accès des écoles reviendront aux dates de la sauvegarde.' + (perdues.length ? '\n\nÉcoles absentes de la sauvegarde, qui disparaîtront de la liste : ' + perdues.join(', ') : '') + '\n\nUne copie des données actuelles sera d\'abord téléchargée.')) return;
+  exportData();
+  const revision = appData.revision;
+  appData = donneesVides(); appData = normalizeData(copie); appData.revision = revision;
+  updateBrand(); renderAll();
+  saveData('A restauré la sauvegarde : ' + fichier.name);
 };
 
 window.exportData = function() {
