@@ -240,8 +240,10 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
 <section id="page-paiements" class="page-section">
   <h2 style="font-size:20px;margin-bottom:15px">Enregistrer un paiement</h2>
   <div class="card"><div class="card-body">
-    <div class="form-group"><label>École</label><select id="pay-ecole" class="form-control"><option value="">Sélectionner une école</option></select></div>
+    <div class="form-group"><label>École</label><select id="pay-ecole" class="form-control" onchange="majPaiement()"><option value="">Sélectionner une école</option></select></div>
     <div class="form-group"><label>Montant ($)</label><input type="number" id="pay-montant" class="form-control" placeholder="Ex: 150" min="0.01" step="0.01"></div>
+    <div class="form-group"><label>À partir du mois</label><input type="month" id="pay-debut" class="form-control"></div>
+    <p id="pay-info" style="font-size:12px;color:var(--text-muted);margin-bottom:12px"></p>
     <button class="btn btn-success" style="width:100%;justify-content:center" onclick="enregistrerPaiement()">Valider le paiement</button>
   </div></div>
   <h2 style="font-size:16px;margin-bottom:15px">Historique des transactions</h2>
@@ -349,6 +351,8 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
     <div class="form-group"><label>Nom de l'école *</label><input type="text" id="new-nom" class="form-control"></div>
     <div class="form-group"><label>Ville</label><input type="text" id="new-ville" class="form-control"></div>
     <div class="form-group"><label>Téléphone du Promoteur</label><input type="text" id="new-phone" class="form-control" placeholder="Ex: +243970000000"></div>
+    <div class="form-group"><label>Prix de la licence annuelle ($)</label><input type="number" id="new-prix" class="form-control" min="1" step="0.01" oninput="majMensualite('new')"><p id="new-mensualite" style="font-size:12px;color:var(--text-muted);margin-top:4px"></p></div>
+    <div class="form-group"><label>Juillet et août</label><select id="new-ete" class="form-control"><option value="payants">Payants</option><option value="offerts">Offerts</option></select></div>
     <div class="form-group"><label>Date de fin de licence (optionnel)</label><input type="date" id="new-date-fin" class="form-control"></div>
     <div class="notice" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px;font-size:11px;color:#1e40af;margin-top:10px">
       <i class="fa-solid fa-info-circle"></i> Un code d'accès unique sera généré automatiquement, et l'espace de stockage de l'école sera créé dans Firebase.
@@ -366,6 +370,8 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
     <input type="hidden" id="edit-id">
     <div class="form-group"><label>Nom</label><input type="text" id="edit-nom" class="form-control"></div>
     <div class="form-group"><label>Ville</label><input type="text" id="edit-ville" class="form-control"></div>
+    <div class="form-group"><label>Prix de la licence annuelle ($)</label><input type="number" id="edit-prix" class="form-control" min="1" step="0.01" oninput="majMensualite('edit')"><p id="edit-mensualite" style="font-size:12px;color:var(--text-muted);margin-top:4px"></p></div>
+    <div class="form-group"><label>Juillet et août</label><select id="edit-ete" class="form-control"><option value="payants">Payants</option><option value="offerts">Offerts</option></select></div>
     <div class="form-group"><label>Date de fin de licence</label><input type="date" id="edit-date-fin" class="form-control"></div>
     <div class="form-group"><label>Code d'accès (slug)</label><input type="text" id="edit-slug" class="form-control" readonly style="background:#f1f5f9;color:#64748b"></div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:20px">
@@ -494,6 +500,42 @@ const money = n => Number(n || 0).toLocaleString('fr-FR', { maximumFractionDigit
 function generateSlug(nom) {
   return String(nom).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 }
+
+// ========== LICENCE PAR ÉCOLE ==========
+const prixDe = e => Number(e && e.prixLicence) || Number(appData.settings.prixLicence) || 300;
+const mensualiteDe = e => Math.round(prixDe(e) * 10) / 100;
+const dernierJour = (an, mois) => an + '-' + String(mois).padStart(2, '0') + '-' + String(new Date(an, mois, 0).getDate()).padStart(2, '0');
+function moisDebut(e) {
+  const d = new Date(); let an = d.getFullYear(), mois = d.getMonth() + 1;
+  const f = e.dateFin || e.dateFinEssai || '';
+  if (/^\d{4}-\d\d-\d\d$/.test(f) && new Date(f + 'T23:59:59') >= d) { an = Number(f.slice(0, 4)); mois = Number(f.slice(5, 7)) + 1; if (mois > 12) { mois = 1; an++; } }
+  return an + '-' + String(mois).padStart(2, '0');
+}
+// Date de fin obtenue avec nbMois payés à partir de « debut » (AAAA-MM). Juillet et août offerts ne sont pas décomptés.
+function finApres(debut, nbMois, eteOffert) {
+  let an = Number(debut.slice(0, 4)), mois = Number(debut.slice(5, 7)), reste = nbMois, fin = '';
+  while (reste > 0) {
+    if (!(eteOffert && (mois === 7 || mois === 8))) reste--;
+    fin = dernierJour(an, mois);
+    mois++; if (mois > 12) { mois = 1; an++; }
+  }
+  if (eteOffert && (mois === 7 || mois === 8)) fin = dernierJour(an, 8);
+  return fin;
+}
+function calculPaiement(e, montant) {
+  const total = (Number(e.avance) || 0) + montant;
+  const nbMois = Math.floor(total * 10 / prixDe(e) + 0.001);
+  return { nbMois, avance: Math.max(0, Math.round((total - nbMois * prixDe(e) / 10) * 100) / 100) };
+}
+window.majMensualite = function(pre) {
+  const prix = Number($(pre + '-prix').value);
+  $(pre + '-mensualite').textContent = prix > 0 ? 'Mensualité : ' + money(prix / 10) + ' $' : '';
+};
+window.majPaiement = function() {
+  const e = appData.ecoles.find(x => String(x.id) === $('pay-ecole').value);
+  $('pay-debut').value = e ? moisDebut(e) : '';
+  $('pay-info').textContent = e ? 'Mensualité : ' + money(mensualiteDe(e)) + ' $ · Licence annuelle : ' + money(prixDe(e)) + ' $' + (Number(e.avance) ? ' · Avance : ' + money(e.avance) + ' $' : '') : '';
+};
 
 // ========== AUTHENTIFICATION FIREBASE ==========
 window.login = async function() {
@@ -664,6 +706,7 @@ window.navigateTo = function(pageId) {
 };
 
 window.openModal = function(id) {
+  if (id === 'modal-add-ecole') { $('new-prix').value = appData.settings.prixLicence || 300; $('new-ete').value = 'payants'; majMensualite('new'); }
   if (id === 'modal-add-contrat') {
     const s = $('contrat-ecole');
     s.innerHTML = appData.ecoles.length ? appData.ecoles.map(e => '<option value="' + esc(e.nom) + '">' + esc(e.nom) + '</option>').join('') : '<option value="">Aucune école disponible</option>';
@@ -731,7 +774,7 @@ function renderEcoles() {
     const ecole = appData.ecoles.find(e => e.id === selectedEcoleId);
     if (ecole) {
       const d = $('ecole-details-container'); d.style.display = 'block';
-      const paye = Number(ecole.paye) || 0; const prix = Number(appData.settings.prixLicence) || 300;
+      const paye = Number(ecole.paye) || 0; const prix = prixDe(ecole);
       const pct = Math.max(0, Math.min(100, (paye / prix) * 100)); const isActive = (ecole.statut === 'Actif' || ecole.statut === 'Active');
 
       d.innerHTML = '<h3 style="margin-bottom:10px">' + esc(ecole.nom) + '</h3>' +
@@ -739,6 +782,8 @@ function renderEcoles() {
           '<p style="font-size:12px;margin-bottom:5px">Ville : <strong>' + esc(ecole.ville) + '</strong></p>' +
           '<p style="font-size:12px;margin-bottom:5px">Code d\'accès : <span class="slug-badge">' + esc(ecole.slug) + '</span></p>' +
           '<p style="font-size:12px;margin-bottom:5px">Payé : <strong style="color:var(--success)">' + paye + ' $</strong> / ' + prix + ' $</p>' +
+          '<p style="font-size:12px;margin-bottom:5px">Mensualité : <strong>' + money(mensualiteDe(ecole)) + ' $</strong>' + (Number(ecole.avance) ? ' · Avance : ' + money(ecole.avance) + ' $' : '') + '</p>' +
+          '<p style="font-size:12px;margin-bottom:5px">Juillet et août : <strong>' + (ecole.juilletAout === 'offerts' ? 'Offerts' : 'Payants') + '</strong></p>' +
           '<p style="font-size:12px;margin-bottom:5px">Fin de licence : <strong>' + (ecole.dateFin ? esc(ecole.dateFin) : 'Non définie') + '</strong></p>' +
           '<div class="progress-container"><div class="progress-bar" style="width:' + pct + '%"></div></div></div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">' +
@@ -780,7 +825,7 @@ function renderLicences() {
 function renderSelectPaiement() {
   const s = $('pay-ecole'); const cur = s.value;
   s.innerHTML = '<option value="">Sélectionner une école</option>' + appData.ecoles.map(e => '<option value="' + Number(e.id) + '">' + esc(e.nom) + '</option>').join('');
-  if (appData.ecoles.some(e => String(e.id) === cur)) s.value = cur;
+  if (appData.ecoles.some(e => String(e.id) === cur)) s.value = cur; else majPaiement();
 }
 
 function renderTransactions() {
@@ -853,8 +898,10 @@ window.ajouterEcole = async function() {
   const slug = generateSlug(nom); if (!slug) return showToast('Nom invalide.', 'error');
   if (appData.ecoles.some(e => e.slug === slug)) return showToast('Un slug identique existe déjà.', 'error');
 
+  const prixLicence = Number($('new-prix').value); const juilletAout = $('new-ete').value;
+  if (!(prixLicence > 0)) return showToast('Prix de licence invalide.', 'error');
   const id = Date.now();
-  const nouvelleEcole = { id, nom, ville, phone, slug, statut: 'Essai', paye: 0, dateDebutEssai: new Date().toLocaleDateString('fr-FR'), dateFin: fin || null, createdAt: new Date().toISOString() };
+  const nouvelleEcole = { prixLicence, juilletAout, id, nom, ville, phone, slug, statut: 'Essai', paye: 0, dateDebutEssai: new Date().toLocaleDateString('fr-FR'), dateFin: fin || null, createdAt: new Date().toISOString() };
 
   showToast('Création de l\'espace et du compte administrateur...', 'info');
   const resultat = await creerEspaceEcole(slug, nom, ville, phone);
@@ -872,6 +919,7 @@ window.ouvrirEditionEcole = function(id) {
   const e = appData.ecoles.find(x => x.id === id); if (!e) return;
   $('edit-id').value = id; $('edit-nom').value = e.nom || ''; $('edit-ville').value = e.ville || '';
   $('edit-date-fin').value = e.dateFin || ''; $('edit-slug').value = e.slug || '';
+  $('edit-prix').value = prixDe(e); $('edit-ete').value = e.juilletAout === 'offerts' ? 'offerts' : 'payants'; majMensualite('edit');
   openModal('modal-edit-ecole');
 };
 
@@ -879,7 +927,15 @@ window.sauvegarderEcole = function() {
   const id = Number($('edit-id').value); const e = appData.ecoles.find(x => x.id === id); if (!e) return;
   const nom = $('edit-nom').value.trim(); const ville = $('edit-ville').value.trim(); const fin = $('edit-date-fin').value;
   if (!nom || !ville) return showToast('Remplissez nom et ville.', 'error');
-  e.nom = nom; e.ville = ville; e.dateFin = fin || null;
+  const prix = Number($('edit-prix').value); const ete = $('edit-ete').value;
+  if (!(prix > 0)) return showToast('Prix de licence invalide.', 'error');
+  let nouvelleFin = fin;
+  if (ete !== (e.juilletAout || 'payants') && nouvelleFin === (e.dateFin || '')) {
+    if (ete === 'offerts' && nouvelleFin.endsWith('-06-30')) nouvelleFin = nouvelleFin.slice(0, 4) + '-08-31';
+    else if (ete === 'payants' && e.juilletAout === 'offerts' && nouvelleFin.endsWith('-08-31')) nouvelleFin = nouvelleFin.slice(0, 4) + '-06-30';
+  }
+  e.prixLicence = prix; e.juilletAout = ete;
+  e.nom = nom; e.ville = ville; e.dateFin = nouvelleFin || null;
   saveData('A modifié l\'école : ' + nom); closeModal('modal-edit-ecole');
 };
 
@@ -953,9 +1009,17 @@ window.enregistrerPaiement = function() {
   if (!ecoleId || !Number.isFinite(montant) || montant <= 0) return showToast('Sélectionnez une école et un montant valide.', 'error');
   const ecole = appData.ecoles.find(e => String(e.id) === String(ecoleId));
   if (!ecole) return showToast('École introuvable.', 'error');
-  ecole.paye = (Number(ecole.paye) || 0) + montant; ecole.statut = 'Actif';
+  const debut = $('pay-debut').value || moisDebut(ecole);
+  if (!/^\d{4}-\d\d$/.test(debut)) return showToast('Choisissez le premier mois payé.', 'error');
+  const { nbMois, avance } = calculPaiement(ecole, montant);
+  let fin = '';
+  if (nbMois > 0) { fin = finApres(debut, nbMois, ecole.juilletAout === 'offerts'); if (ecole.dateFin && ecole.dateFin > fin) fin = ecole.dateFin; }
+  const resume = nbMois > 0 ? nbMois + ' mois payé(s), accès jusqu\'au ' + fin.split('-').reverse().join('/') : 'Montant inférieur à une mensualité : gardé en avance, accès non prolongé';
+  if (!confirm(ecole.nom + ' : ' + montant + ' $\n' + resume + (avance ? '\nAvance restante : ' + avance + ' $' : '') + '\n\nConfirmer ?')) return;
+  ecole.paye = (Number(ecole.paye) || 0) + montant; ecole.avance = avance;
+  if (nbMois > 0) { ecole.dateFin = fin; ecole.statut = 'Actif'; }
   appData.transactions.push({ id: Date.now(), ecoleNom: ecole.nom, montant, date: new Date().toISOString() });
-  saveData('A encaissé ' + montant + '$ pour : ' + ecole.nom); $('pay-montant').value = '';
+  saveData('A encaissé ' + montant + '$ pour : ' + ecole.nom + ' (' + resume + ')'); $('pay-montant').value = ''; majPaiement();
 };
 
 // ========== ACTIONS : AUTRES ==========
