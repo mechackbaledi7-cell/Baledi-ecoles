@@ -217,6 +217,7 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
     <h2 style="font-size:20px">Écoles</h2>
     <button class="btn btn-primary" onclick="openModal('modal-add-ecole')"><i class="fa-solid fa-plus"></i> Ajouter</button>
   </div>
+  <select id="filtre-ecoles" class="search-bar" onchange="renderEcoles()"><option value="">Toutes les écoles</option><option value="expirees">Expirées</option><option value="essai">En essai</option><option value="relancer">À relancer (5 jours ou moins)</option></select>
   <input type="text" id="search-ecoles" class="search-bar" placeholder="Rechercher une école..." oninput="renderEcoles()">
   <div class="etab-layout">
     <div id="ecoles-list-container"></div>
@@ -669,7 +670,7 @@ function expirer() { let n = 0; (appData.ecoles || []).forEach(e => { const f = 
 function alertes() {
   const page = document.getElementById('page-dashboard'); if (!page) return;
   let box = document.getElementById('alertesFin'); if (!box) { box = document.createElement('div'); box.id = 'alertesFin'; page.prepend(box); }
-  const l = (appData.ecoles || []).filter(e => { const f = finDe(e); return /^\d{4}-\d\d-\d\d$/.test(f) && jours(f) <= 15; }).sort((a, b) => finDe(a).localeCompare(finDe(b)));
+  const l = (appData.ecoles || []).filter(e => { const f = finDe(e); return /^\d{4}-\d\d-\d\d$/.test(f) && jours(f) <= 5; }).sort((a, b) => finDe(a).localeCompare(finDe(b)));
   box.innerHTML = l.map(e => { const j = jours(finDe(e)), fr = finDe(e).split('-').reverse().join('/');
     let tel = String(e.phone || '').replace(/\D/g, ''); if (tel.length === 10 && tel[0] === '0') tel = '243' + tel.slice(1);
     const msg = 'Bonjour, la licence BALEDI de ' + e.nom + (j < 0 ? ' a expiré le ' : ' expire le ') + fr + '. Contactez-nous pour la renouveler.';
@@ -818,13 +819,29 @@ function renderDashboard() {
 }
 
 // ========== ÉCOLES ==========
+const passeFiltre = (e, f) => {
+  if (!f) return true;
+  if (f === 'essai') return e.statut === 'Essai' || e.statut === 'En essai';
+  const fin = finDe(e) || e.dateFin || e.dateFinEssai || '';
+  if (f === 'expirees') return e.statut === 'Expirée' || (!!fin && jours(fin) < 0);
+  return e.statut !== 'Suspendue' && !!fin && jours(fin) <= 5;
+};
+function historiqueEcole(e) {
+  const l = appData.transactions.filter(t => t.ecoleId ? t.ecoleId === e.id : t.ecoleNom === e.nom).sort((a, b) => b.id - a.id);
+  return '<div class="info-box" style="margin-top:12px"><h4 style="font-size:13px;margin-bottom:6px">Historique des paiements</h4>' + (l.length
+    ? '<p style="font-size:12px;margin-bottom:4px">' + l.length + ' paiement(s) · Total : <strong>' + money(l.reduce((s, t) => s + (Number(t.montant) || 0), 0)) + ' $</strong>' + (Number(e.avance) ? ' · Avance : ' + money(e.avance) + ' $' : '') + '</p>' +
+      l.map(t => '<div class="activity-item" style="align-items:center"><span>' + esc(new Date(t.date).toLocaleDateString('fr-FR')) + (t.mois !== undefined ? ' · ' + Number(t.mois) + ' mois' : '') + '</span><span style="display:flex;gap:8px;align-items:center"><strong>' + money(t.montant) + ' $</strong><button class="btn btn-primary btn-sm" onclick="recuPaiement(' + Number(t.id) + ')">Reçu</button></span></div>').join('')
+    : '<p style="font-size:12px;color:var(--text-muted)">Aucun paiement.</p>') + '</div>';
+}
 function renderEcoles() {
   const c = $('ecoles-list-container');
   const q = ($('search-ecoles').value || '').toLowerCase().trim();
-  const list = q ? appData.ecoles.filter(e => String(e.nom || '').toLowerCase().includes(q) || String(e.ville || '').toLowerCase().includes(q) || String(e.slug || '').toLowerCase().includes(q)) : appData.ecoles;
+  const filtre = $('filtre-ecoles').value;
+  const trouvees = q ? appData.ecoles.filter(e => String(e.nom || '').toLowerCase().includes(q) || String(e.ville || '').toLowerCase().includes(q) || String(e.slug || '').toLowerCase().includes(q)) : appData.ecoles;
+  const list = trouvees.filter(e => passeFiltre(e, filtre));
 
   if (!list.length) {
-    c.innerHTML = '<div class="card"><div class="empty-state"><i class="fa-solid fa-school" style="font-size:30px;margin-bottom:10px;color:#cbd5e1"></i><br>' + (q ? 'Aucun résultat.' : 'Aucune école.') + '</div></div>';
+    c.innerHTML = '<div class="card"><div class="empty-state"><i class="fa-solid fa-school" style="font-size:30px;margin-bottom:10px;color:#cbd5e1"></i><br>' + (q || filtre ? 'Aucun résultat.' : 'Aucune école.') + '</div></div>';
     $('ecole-details-container').style.display = 'none'; return;
   }
 
@@ -859,7 +876,7 @@ function renderEcoles() {
           '<button class="btn btn-ghost btn-sm" onclick="voirEspace(\'' + esc(ecole.slug) + '\')"><i class="fa-solid fa-database"></i> Voir l\'espace</button>' +
           '<button class="btn btn-ghost btn-sm" onclick="ouvrirEditionEcole(' + Number(ecole.id) + ')"><i class="fa-solid fa-pen"></i> Modifier</button>' +
           (isActive ? '<button class="btn btn-danger btn-sm" onclick="toggleStatutEcole(' + Number(ecole.id) + ', \'Suspendue\')"><i class="fa-solid fa-pause"></i> Suspendre</button>' : '<button class="btn btn-success btn-sm" onclick="toggleStatutEcole(' + Number(ecole.id) + ', \'Actif\')"><i class="fa-solid fa-play"></i> Activer</button>') +
-          '<button class="btn btn-danger btn-sm" onclick="supprimerEcole(' + Number(ecole.id) + ')"><i class="fa-solid fa-trash"></i> Supprimer</button></div>';
+          '<button class="btn btn-danger btn-sm" onclick="supprimerEcole(' + Number(ecole.id) + ')"><i class="fa-solid fa-trash"></i> Supprimer</button></div>' + historiqueEcole(ecole);
     }
   } else { $('ecole-details-container').style.display = 'none'; }
 }
