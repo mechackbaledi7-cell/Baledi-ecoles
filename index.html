@@ -252,7 +252,7 @@ h1,h2,h3{font-family:'Manrope','Inter',sans-serif}.brand-logo{background:none}
   </div></div>
   <h2 style="font-size:16px;margin-bottom:15px">Historique des transactions</h2>
   <div class="card table-wrap">
-    <table class="table"><thead><tr><th>Date</th><th>École</th><th>Montant</th></tr></thead><tbody id="transactions-table-body"></tbody></table>
+    <table class="table"><thead><tr><th>Date</th><th>École</th><th>Montant</th><th>Action</th></tr></thead><tbody id="transactions-table-body"></tbody></table>
   </div>
 </section>
 
@@ -531,6 +531,36 @@ function calculPaiement(e, montant) {
   const nbMois = Math.floor(total * 10 / prixDe(e) + 0.001);
   return { nbMois, avance: Math.max(0, Math.round((total - nbMois * prixDe(e) / 10) * 100) / 100) };
 }
+// Essai automatique de 15 jours pour une nouvelle école sans date de fin
+const DUREE_ESSAI = 15;
+const jourISO = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+function ouvrirEssai(e) {
+  const debut = new Date(); const fin = new Date(debut); fin.setDate(fin.getDate() + DUREE_ESSAI);
+  e.dateDebutEssai = jourISO(debut); e.dateFinEssai = jourISO(fin);
+  appData.essaisGratuits.push({ id: Date.now() + 1, ecoleId: e.id, ecole: e.nom, slug: e.slug, dateDebut: e.dateDebutEssai, dateFin: e.dateFinEssai, dureeJours: DUREE_ESSAI, statut: 'En cours', createdAt: debut.toISOString() });
+}
+const paiementsDe = t => appData.transactions.filter(x => t.ecoleId ? (x.ecoleId === t.ecoleId || (!x.ecoleId && x.ecoleNom === t.ecoleNom)) : x.ecoleNom === t.ecoleNom);
+window.annulerPaiement = function(id) {
+  const t = appData.transactions.find(x => x.id === id); if (!t) return;
+  if (paiementsDe(t).some(x => x.id > t.id)) return showToast('Annulez d\'abord le paiement le plus récent de cette école.', 'error');
+  const e = appData.ecoles.find(x => t.ecoleId ? x.id === t.ecoleId : x.nom === t.ecoleNom);
+  const ancien = !t.avant;
+  if (!confirm('Annuler le paiement de ' + t.montant + ' $ (' + t.ecoleNom + ') ?' + (ancien ? '\n\nAncien paiement : la date de fin ne sera PAS changée. Vérifiez-la avec « Modifier ».' : ''))) return;
+  if (e) {
+    e.paye = Math.max(0, (Number(e.paye) || 0) - Number(t.montant || 0));
+    if (!ancien) {
+      e.avance = Number(t.avant.avance) || 0;
+      // On ne remet l'ancienne date / l'ancien statut que s'ils n'ont pas été changés à la main depuis
+      if ((e.dateFin || '') === (t.apres.dateFin || '')) e.dateFin = t.avant.dateFin || null;
+      if (e.statut === t.apres.statut) e.statut = t.avant.statut;
+      (t.avant.essais || []).forEach(i => { const x = appData.essaisGratuits.find(y => y.id === i); if (x) { x.statut = 'En cours'; delete x.termineAt; } });
+    }
+  }
+  appData.transactions = appData.transactions.filter(x => x.id !== id);
+  majPaiement();
+  saveData('A annulé un paiement de ' + t.montant + '$ pour : ' + t.ecoleNom);
+};
+
 window.majMensualite = function(pre) {
   const prix = Number($(pre + '-prix').value);
   $(pre + '-mensualite').textContent = prix > 0 ? 'Mensualité : ' + money(prix / 10) + ' $' : '';
@@ -788,7 +818,7 @@ function renderEcoles() {
           '<p style="font-size:12px;margin-bottom:5px">Payé : <strong style="color:var(--success)">' + paye + ' $</strong> / ' + prix + ' $</p>' +
           '<p style="font-size:12px;margin-bottom:5px">Mensualité : <strong>' + money(mensualiteDe(ecole)) + ' $</strong>' + (Number(ecole.avance) ? ' · Avance : ' + money(ecole.avance) + ' $' : '') + '</p>' +
           '<p style="font-size:12px;margin-bottom:5px">Juillet et août : <strong>' + (ecole.juilletAout === 'offerts' ? 'Offerts' : 'Payants') + '</strong></p>' +
-          '<p style="font-size:12px;margin-bottom:5px">Fin de licence : <strong>' + (ecole.dateFin ? esc(ecole.dateFin) : 'Non définie') + '</strong></p>' +
+          '<p style="font-size:12px;margin-bottom:5px">Fin de licence : <strong>' + (finDe(ecole) ? esc(finDe(ecole)) : 'Non définie') + '</strong></p>' +
           '<div class="progress-container"><div class="progress-bar" style="width:' + pct + '%"></div></div></div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">' +
           '<button class="btn btn-primary btn-sm" onclick="copierLien(\'' + esc(ecole.slug) + '\')"><i class="fa-solid fa-copy"></i> Copier le lien</button>' +
@@ -822,7 +852,7 @@ function renderLicences() {
         const badgeClass = isActive ? 'success' : (e.statut === 'Suspendue' ? 'danger' : 'warning');
         return '<tr><td><strong>' + esc(e.nom) + '</strong></td><td><span class="slug-badge">' + esc(e.slug) + '</span></td>' +
           '<td><span class="badge ' + badgeClass + '">' + esc(e.statut) + '</span></td>' +
-          '<td>' + (e.dateDebutEssai || '—') + '</td><td>' + (e.dateFin || '—') + '</td></tr>';
+          '<td>' + (e.dateDebutEssai || '—') + '</td><td>' + (finDe(e) || '—') + '</td></tr>';
       }).join('') : '<tr><td colspan="5" class="empty-state">Aucune licence.</td></tr>';
 }
 
@@ -835,7 +865,7 @@ function renderSelectPaiement() {
 function renderTransactions() {
   const t = $('transactions-table-body');
   const list = appData.transactions.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  t.innerHTML = list.length ? list.map(x => '<tr><td>' + esc(new Date(x.date).toLocaleString('fr-FR')) + '</td><td><strong>' + esc(x.ecoleNom) + '</strong></td><td style="color:var(--success);font-weight:700">' + Number(x.montant || 0) + ' $</td></tr>').join('') : '<tr><td colspan="3" class="empty-state">Aucune transaction.</td></tr>';
+  t.innerHTML = list.length ? list.map(x => '<tr><td>' + esc(new Date(x.date).toLocaleString('fr-FR')) + '</td><td><strong>' + esc(x.ecoleNom) + '</strong></td><td style="color:var(--success);font-weight:700">' + Number(x.montant || 0) + ' $</td><td><button class="btn btn-danger btn-sm" onclick="annulerPaiement(' + Number(x.id) + ')">Annuler</button></td></tr>').join('') : '<tr><td colspan="4" class="empty-state">Aucune transaction.</td></tr>';
 }
 
 function renderUtilisateurs() {
@@ -912,6 +942,7 @@ window.ajouterEcole = async function() {
   if (!resultat.ok) return showToast('École non créée : ' + resultat.error, 'error');
 
   appData.ecoles.push(nouvelleEcole); selectedEcoleId = id;
+  if (!nouvelleEcole.dateFin) ouvrirEssai(nouvelleEcole);
   $('new-nom').value = ''; $('new-ville').value = ''; $('new-phone').value = ''; $('new-date-fin').value = '';
   closeModal('modal-add-ecole');
   await saveData('A créé l\'école : ' + nom + ' (slug: ' + slug + ', compte administrateur initial créé)');
@@ -997,7 +1028,8 @@ window.convertirProspect = async function(id) {
   showToast('Création de l\'espace école...', 'info');
   const espaceOk = await creerEspaceEcole(slug, p.nom, p.ville || 'À définir');
   if (!espaceOk.ok) return showToast('École non créée : ' + espaceOk.error, 'error');
-  appData.ecoles.push({ id: Date.now(), nom: p.nom, ville: p.ville || 'À définir', slug, statut: 'Essai', paye: 0, dateDebutEssai: new Date().toLocaleDateString('fr-FR'), dateFin: null, createdAt: new Date().toISOString() });
+  const nouvelle = { id: Date.now(), nom: p.nom, ville: p.ville || 'À définir', slug, statut: 'Essai', paye: 0, dateFin: null, createdAt: new Date().toISOString() };
+  appData.ecoles.push(nouvelle); ouvrirEssai(nouvelle);
   appData.prospects = appData.prospects.filter(x => x.id !== id);
   saveData('A converti le prospect "' + p.nom + '" en école' + (espaceOk ? ' (espace créé)' : ' (espace à recréer)'));
 };
@@ -1020,9 +1052,13 @@ window.enregistrerPaiement = function() {
   if (nbMois > 0) { fin = finApres(debut, nbMois, ecole.juilletAout === 'offerts'); if (ecole.dateFin && ecole.dateFin > fin) fin = ecole.dateFin; }
   const resume = nbMois > 0 ? nbMois + ' mois payé(s), accès jusqu\'au ' + fin.split('-').reverse().join('/') : 'Montant inférieur à une mensualité : gardé en avance, accès non prolongé';
   if (!confirm(ecole.nom + ' : ' + montant + ' $\n' + resume + (avance ? '\nAvance restante : ' + avance + ' $' : '') + '\n\nConfirmer ?')) return;
+  const avant = { avance: Number(ecole.avance) || 0, dateFin: ecole.dateFin || '', statut: ecole.statut, essais: [] };
   ecole.paye = (Number(ecole.paye) || 0) + montant; ecole.avance = avance;
-  if (nbMois > 0) { ecole.dateFin = fin; ecole.statut = 'Actif'; }
-  appData.transactions.push({ id: Date.now(), ecoleNom: ecole.nom, montant, date: new Date().toISOString() });
+  if (nbMois > 0) {
+    ecole.dateFin = fin; ecole.statut = 'Actif';
+    appData.essaisGratuits.filter(x => Number(x.ecoleId) === Number(ecole.id) && x.statut === 'En cours').forEach(x => { x.statut = 'Converti'; x.termineAt = new Date().toISOString(); avant.essais.push(x.id); });
+  }
+  appData.transactions.push({ id: Date.now(), ecoleId: ecole.id, ecoleNom: ecole.nom, montant, date: new Date().toISOString(), avant, apres: { dateFin: ecole.dateFin || '', statut: ecole.statut } });
   saveData('A encaissé ' + montant + '$ pour : ' + ecole.nom + ' (' + resume + ')'); $('pay-montant').value = ''; majPaiement();
 };
 
@@ -1069,6 +1105,7 @@ window.demarrerEssai = function() {
 window.terminerEssai = function(id, convertir) {
   const essai = appData.essaisGratuits.find(x => Number(x.id) === Number(id)); if (!essai) return;
   const ecole = appData.ecoles.find(e => Number(e.id) === Number(essai.ecoleId));
+  if (!convertir && ecole && ecole.statut === 'Actif') { essai.statut = 'Converti'; showToast('Cette école est déjà active : essai clos sans suspension.', 'info'); return saveData('A clos l’essai de : ' + ecole.nom); }
   essai.statut = convertir ? 'Converti' : 'Terminé'; essai.termineAt = new Date().toISOString();
   if (ecole) ecole.statut = convertir ? 'Actif' : 'Suspendue';
   saveData((convertir ? 'A converti l’essai en licence active pour : ' : 'A terminé l’essai gratuit de : ') + (essai.ecole || (ecole && ecole.nom) || 'école'));
