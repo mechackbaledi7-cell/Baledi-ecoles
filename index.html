@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>BALEDI SUPER ADMIN V2</title>
 <link rel="manifest" href="manifest-admin.json">
+<link rel="apple-touch-icon" href="baledi-admin-192.png">
 <script>/* BALEDI : proposition d'installation à chaque ouverture */
 (function(){
   if(matchMedia('(display-mode: standalone)').matches||navigator.standalone) return;
@@ -18,7 +19,10 @@
     var b=box.querySelectorAll('button');
     b[0].onclick=function(){
       if(evt){evt.prompt();evt.userChoice.then(function(r){if(r.outcome==='accepted')box.remove();});evt=null;}
-      else alert(/iphone|ipad|ipod/i.test(navigator.userAgent)?"Dans Safari : bouton Partager, puis « Sur l'écran d'accueil ».":"Ouvrez le menu ⋮ de Chrome, puis « Installer l'application » ou « Ajouter à l'écran d'accueil ». Si elle est déjà installée, ouvrez-la depuis vos applications.");
+      else { var ua=navigator.userAgent;
+      var ios=/iphone|ipad|ipod/i.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1);
+      var mac=/Macintosh/.test(ua)&&/Safari/.test(ua)&&!/Chrome|Chromium|Edg|OPR|Firefox/.test(ua);
+      alert(ios?"Sur iPhone ou iPad : touchez le bouton Partager, puis « Sur l'écran d'accueil ».":mac?"Sur Mac avec Safari : menu Fichier, puis « Ajouter au Dock ».":"Ouvrez le menu ⋮ de Chrome, puis « Installer l'application » ou « Ajouter à l'écran d'accueil ». Si elle est déjà installée, ouvrez-la depuis vos applications."); }
     };
     b[1].onclick=function(){box.remove();};
     document.documentElement.appendChild(box);
