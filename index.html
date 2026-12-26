@@ -561,6 +561,37 @@ window.annulerPaiement = function(id) {
   saveData('A annulé un paiement de ' + t.montant + '$ pour : ' + t.ecoleNom);
 };
 
+const numeroWa = v => { let t = String(v || '').replace(/\D/g, ''); if (t.length === 10 && t[0] === '0') t = '243' + t.slice(1); return t.length >= 11 ? t : '243977300472'; };
+const dateFr = f => f ? String(f).split('-').reverse().join('/') : '';
+function lignesRecu(t) {
+  const l = [['Reçu n°', 'LIC-' + String(t.id).slice(-8)], ['Date', new Date(t.date).toLocaleDateString('fr-FR')], ['École', t.ecoleNom], ['Montant payé', money(t.montant) + ' $']];
+  if (t.mois !== undefined) l.push(['Mois payés', String(t.mois)]);
+  if (t.apres && t.apres.dateFin && t.mois > 0) l.push(['Accès jusqu\'au', dateFr(t.apres.dateFin)]);
+  if (Number(t.avance)) l.push(['Avance restante', money(t.avance) + ' $']);
+  return l;
+}
+window.recuPaiement = function(id) {
+  const t = appData.transactions.find(x => x.id === id); if (!t) return;
+  const e = appData.ecoles.find(x => t.ecoleId ? x.id === t.ecoleId : x.nom === t.ecoleNom);
+  const societe = appData.settings.nomEntreprise || 'BALEDI', lignes = lignesRecu(t);
+  const texte = societe + ' - Reçu de licence\n' + lignes.map(x => x[0] + ' : ' + x[1]).join('\n') + '\nMerci pour votre paiement.';
+  let tel = String((e && e.phone) || '').replace(/\D/g, ''); if (tel.length === 10 && tel[0] === '0') tel = '243' + tel.slice(1);
+  const vieux = $('recu-box'); if (vieux) vieux.remove();
+  const box = document.createElement('div'); box.id = 'recu-box'; box.className = 'modal-overlay active';
+  box.innerHTML = '<div class="modal-box"><div id="recu-feuille"><h3 style="text-align:center">' + esc(societe) + '</h3><p style="text-align:center;margin-bottom:12px">Reçu de licence</p><table style="width:100%;font-size:13px;border-collapse:collapse">' +
+    lignes.map(x => '<tr><td style="padding:6px 0;border-bottom:1px solid #e2e8f0;color:#64748b">' + esc(x[0]) + '</td><td style="padding:6px 0;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700">' + esc(x[1]) + '</td></tr>').join('') +
+    '</table><p style="margin-top:14px;font-size:12px;text-align:center">Support : +' + esc(numeroWa(appData.settings.supportPhone)) + '<br>Merci pour votre paiement.</p></div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:16px"><button class="btn btn-ghost" data-a="fermer">Fermer</button><button class="btn btn-primary" data-a="imprimer">Imprimer / PDF</button><a class="btn btn-success" style="text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/' + (tel.length >= 11 ? tel : '') + '?text=' + encodeURIComponent(texte) + '">WhatsApp</a></div></div>';
+  box.querySelector('[data-a="fermer"]').onclick = () => box.remove();
+  box.querySelector('[data-a="imprimer"]').onclick = () => {
+    const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;width:0;height:0;border:0'; document.body.appendChild(f);
+    f.contentDocument.write('<meta charset="utf-8"><title>Reçu</title><body style="font-family:Arial,sans-serif;max-width:420px;margin:20px auto">' + $('recu-feuille').innerHTML + '</body>');
+    f.contentDocument.close();
+    setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }, 300);
+  };
+  document.body.appendChild(box);
+};
+
 window.majMensualite = function(pre) {
   const prix = Number($(pre + '-prix').value);
   $(pre + '-mensualite').textContent = prix > 0 ? 'Mensualité : ' + money(prix / 10) + ' $' : '';
@@ -675,7 +706,9 @@ async function saveData(actionMessage) {
   try { localStorage.setItem('baledi_admin_ecoles', JSON.stringify(appData)); } catch (e) {}
   try {
     await base(FIREBASE_ADMIN_PATH, 'PUT', appData);
-    await Promise.all(appData.ecoles.filter(e => e.slug).map(e => Promise.all([base('/ecoles/' + e.slug + '/info/actif.json', 'PUT', estActive(e.statut)), base('/ecoles/' + e.slug + '/info/finLe.json', 'PUT', finDe(e) || null), base('/ecoles/' + e.slug + '/info/expire.json', 'PUT', finDe(e) ? new Date(finDe(e) + 'T23:59:59').getTime() : null)])));
+    const support = numeroWa(appData.settings.supportPhone);
+    const annonces = appData.notifications.filter(n => n.envoyee).slice(-5).map(n => ({ id: n.id, date: n.date, titre: n.titre, message: n.message }));
+    await Promise.all(appData.ecoles.filter(e => e.slug).map(e => Promise.all([base('/ecoles/' + e.slug + '/info/support.json', 'PUT', support), base('/ecoles/' + e.slug + '/info/annonces.json', 'PUT', annonces), base('/ecoles/' + e.slug + '/info/actif.json', 'PUT', estActive(e.statut)), base('/ecoles/' + e.slug + '/info/finLe.json', 'PUT', finDe(e) || null), base('/ecoles/' + e.slug + '/info/expire.json', 'PUT', finDe(e) ? new Date(finDe(e) + 'T23:59:59').getTime() : null)])));
     _serverOnline = true; setConnection(true); showToast('Sauvegarde confirmée', 'success'); renderAll();
   } catch (e) {
     _serverOnline = false; setConnection(false, 'Sauvegarde échouée'); showToast('Sauvegarde échouée. Vérifiez Internet.', 'error');
@@ -865,7 +898,7 @@ function renderSelectPaiement() {
 function renderTransactions() {
   const t = $('transactions-table-body');
   const list = appData.transactions.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  t.innerHTML = list.length ? list.map(x => '<tr><td>' + esc(new Date(x.date).toLocaleString('fr-FR')) + '</td><td><strong>' + esc(x.ecoleNom) + '</strong></td><td style="color:var(--success);font-weight:700">' + Number(x.montant || 0) + ' $</td><td><button class="btn btn-danger btn-sm" onclick="annulerPaiement(' + Number(x.id) + ')">Annuler</button></td></tr>').join('') : '<tr><td colspan="4" class="empty-state">Aucune transaction.</td></tr>';
+  t.innerHTML = list.length ? list.map(x => '<tr><td>' + esc(new Date(x.date).toLocaleString('fr-FR')) + '</td><td><strong>' + esc(x.ecoleNom) + '</strong></td><td style="color:var(--success);font-weight:700">' + Number(x.montant || 0) + ' $</td><td style="white-space:nowrap"><button class="btn btn-primary btn-sm" onclick="recuPaiement(' + Number(x.id) + ')">Reçu</button> <button class="btn btn-danger btn-sm" onclick="annulerPaiement(' + Number(x.id) + ')">Annuler</button></td></tr>').join('') : '<tr><td colspan="4" class="empty-state">Aucune transaction.</td></tr>';
 }
 
 function renderUtilisateurs() {
@@ -912,8 +945,10 @@ function renderCharts() {
     const c1 = $('revenueChart');
     if (c1 && c1.offsetParent !== null) {
       if (chartInstance) chartInstance.destroy();
-      const total = appData.transactions.reduce((s, t) => s + (Number(t.montant) || 0), 0);
-      chartInstance = new Chart(c1.getContext('2d'), { type: 'line', data: { labels: ['Jan','Fév','Mar','Avr','Mai','Auj.'], datasets: [{ data: [0,0,0,0,0,total], borderColor: '#2563eb', backgroundColor: 'rgba(37,99,235,.1)', borderWidth: 3, fill: true, tension: .4 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } } });
+      const auj = new Date(), an = auj.getMonth() >= 8 ? auj.getFullYear() : auj.getFullYear() - 1;
+      const parMois = Array(12).fill(0);
+      appData.transactions.forEach(t => { const d = new Date(t.date); const i = (d.getFullYear() - an) * 12 + d.getMonth() - 8; if (i >= 0 && i < 12) parMois[i] += Number(t.montant) || 0; });
+      chartInstance = new Chart(c1.getContext('2d'), { type: 'line', data: { labels: ['Sep','Oct','Nov','Déc','Jan','Fév','Mar','Avr','Mai','Juin','Juil','Août'], datasets: [{ data: parMois, borderColor: '#2563eb', backgroundColor: 'rgba(37,99,235,.1)', borderWidth: 3, fill: true, tension: .4 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } } });
     }
     const c2 = $('statusChart');
     if (c2 && c2.offsetParent !== null) {
@@ -1058,7 +1093,7 @@ window.enregistrerPaiement = function() {
     ecole.dateFin = fin; ecole.statut = 'Actif';
     appData.essaisGratuits.filter(x => Number(x.ecoleId) === Number(ecole.id) && x.statut === 'En cours').forEach(x => { x.statut = 'Converti'; x.termineAt = new Date().toISOString(); avant.essais.push(x.id); });
   }
-  appData.transactions.push({ id: Date.now(), ecoleId: ecole.id, ecoleNom: ecole.nom, montant, date: new Date().toISOString(), avant, apres: { dateFin: ecole.dateFin || '', statut: ecole.statut } });
+  appData.transactions.push({ id: Date.now(), ecoleId: ecole.id, ecoleNom: ecole.nom, montant, date: new Date().toISOString(), mois: nbMois, avance, avant, apres: { dateFin: ecole.dateFin || '', statut: ecole.statut } });
   saveData('A encaissé ' + montant + '$ pour : ' + ecole.nom + ' (' + resume + ')'); $('pay-montant').value = ''; majPaiement();
 };
 
@@ -1114,7 +1149,7 @@ window.terminerEssai = function(id, convertir) {
 window.envoyerNotif = function() {
   const titre = $('notif-titre').value.trim(); const message = $('notif-message').value.trim();
   if (!titre || !message) return showToast('Remplissez titre et message.', 'error');
-  appData.notifications.push({ id: Date.now(), date: new Date().toLocaleString('fr-FR'), titre, message });
+  appData.notifications.push({ id: Date.now(), date: new Date().toLocaleString('fr-FR'), titre, message, envoyee: true });
   $('notif-titre').value = ''; $('notif-message').value = '';
   saveData('A envoyé la notification : ' + titre); closeModal('modal-add-notif');
 };

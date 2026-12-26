@@ -4349,7 +4349,7 @@ function afficherBlocageLicence(titre, message){
     : titre === "Accès non autorisé" ? "mon accès n'est pas autorisé."
     : titre === "Vérification de licence impossible" ? "la vérification de ma licence échoue."
     : "mon lien d'établissement ne fonctionne pas.");
-  const lienWa = "https://wa.me/243977300472?text=" + encodeURIComponent("Bonjour BALEDI, " + texte + ecoleNom);
+  const lienWa = "https://wa.me/"+(localStorage.getItem("BALEDI_SUPPORT")||"243977300472")+"?text=" + encodeURIComponent("Bonjour BALEDI, " + texte + ecoleNom);
   document.body.innerHTML = `
     <main style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:#7f1d1d;color:#fff;font-family:Inter,Arial,sans-serif;text-align:center">
       <section style="max-width:580px;background:#991b1b;border:2px solid #fecaca;border-radius:15px;padding:34px 26px;box-shadow:0 15px 45px rgba(0,0,0,.28)">
@@ -4370,7 +4370,7 @@ function chargerLocal(c){
 const cleFin=()=>"BALEDI_FIN_"+slugEcole();
 const finDepassee=()=>{ const f=localStorage.getItem(cleFin())||""; return !!f&&new Date(f+"T00:00:00")<new Date(new Date().toDateString()); };
 function licence(){
-  const fin=localStorage.getItem(cleFin())||"", wa=t=>"https://wa.me/243977300472?text="+encodeURIComponent(t);
+  const fin=localStorage.getItem(cleFin())||"", wa=t=>"https://wa.me/"+(localStorage.getItem("BALEDI_SUPPORT")||"243977300472")+"?text="+encodeURIComponent(t);
   const nom=(DB&&DB.settings&&DB.settings.school)||(_cloud&&_cloud.nomEcole)||"mon établissement", fr=fin.split("-").reverse().join("/");
   const btn=document.getElementById("btn-support-baledi"); if(btn){ btn.href=wa("Bonjour BALEDI, j'ai besoin d'assistance. École : "+nom+"."); btn.target="_blank"; }
   const d=document.getElementById("abonnement-date"); if(d) d.textContent=fr||"Non définie";
@@ -4378,7 +4378,7 @@ function licence(){
   const j=Math.round((new Date(fin+"T00:00:00")-new Date(new Date().toDateString()))/86400000);
   if(j<0){ afficherBlocageLicence("Accès suspendu","La licence de votre établissement a expiré le "+fr+"."); return false; }
   const moi=window.BALEDI_AUTH&&window.BALEDI_AUTH.current();
-  if(j<=15&&moi&&moi.role==="Administrateur"&&!document.getElementById("bFin")&&sessionStorage.getItem("BALEDI_FIN_VU")!==fin){
+  if(j<=5&&moi&&moi.role==="Administrateur"&&!document.getElementById("bFin")&&sessionStorage.getItem("BALEDI_FIN_VU")!==fin){
     const b=document.createElement("div"); b.id="bFin"; b.style.cssText="position:fixed;left:12px;right:12px;top:70px;z-index:55;background:#fef3c7;color:#78350f;border:1px solid #f59e0b;border-radius:12px;padding:12px";
     b.innerHTML="⏳ Votre licence expire dans <b>"+j+" jour(s)</b> ("+fr+").<br><a class=\"btn\" target=\"_blank\" rel=\"noopener\" href=\""+wa("Bonjour BALEDI, je souhaite renouveler la licence de "+nom+" qui expire le "+fr+".")+"\">💬 Renouveler sur WhatsApp</a> <button class=\"btn light\">Plus tard</button>";
     b.querySelector("button").onclick=()=>{ sessionStorage.setItem("BALEDI_FIN_VU",fin); b.remove(); };
@@ -4413,8 +4413,20 @@ async function verifierLicenceCommerciale(){
       afficherBlocageLicence("Vérification de licence impossible","Plus de 5 jours et 12 h sans connexion. Connectez-vous à Internet : vos saisies sont conservées."); return false; }
     afficherBlocageLicence("Vérification de licence impossible","Vérifiez la connexion Internet puis rouvrez l'application. ("+e.message+")"); return false; }
 }
+function afficherAnnonce(liste){
+  const cle="BALEDI_ANNONCE_"+slugEcole(), vu=Number(localStorage.getItem(cle))||0;
+  const n=Object.values(liste||{}).filter(x=>x&&x.id>vu&&Date.now()-x.id<30*86400000).sort((a,b)=>a.id-b.id)[0];
+  if(!n||document.getElementById("bAnnonce")) return;
+  const b=document.createElement("div"); b.id="bAnnonce"; b.style.cssText="position:fixed;left:12px;right:12px;top:70px;max-width:480px;margin:auto;z-index:99000;background:#fff;color:#101B32;border:2px solid #2855DE;border-radius:12px;padding:14px;box-shadow:0 8px 24px rgba(0,0,0,.25);max-height:60vh;overflow:auto";
+  const t=document.createElement("b"); t.textContent="🔔 "+n.titre;
+  const m=document.createElement("p"); m.textContent=n.message; m.style.cssText="margin:8px 0;white-space:pre-wrap";
+  const d=document.createElement("small"); d.textContent="BALEDI · "+n.date; d.style.cssText="display:block;margin-bottom:10px;color:#64748b";
+  const ok=document.createElement("button"); ok.className="btn"; ok.textContent="J'ai compris";
+  ok.onclick=()=>{ localStorage.setItem(cle,String(n.id)); b.remove(); };
+  b.append(t,m,d,ok); document.body.appendChild(b);
+}
 async function surveillerLicenceCommerciale(){
-  try{ const i=await cloud("ecoles/"+slugEcole()+"/info"); localStorage.setItem(cleFin(),i.finLe||""); licence(); const c=lireCache(); if(c){ c.vu=Date.now(); localStorage.setItem("BALEDI_HL",JSON.stringify(c)); } if(i.actif!==true) afficherBlocageLicence("Accès suspendu","Votre établissement a été suspendu par l'administrateur BALEDI."); }catch(e){}
+  try{ const i=await cloud("ecoles/"+slugEcole()+"/info"); if(i.support) localStorage.setItem("BALEDI_SUPPORT",String(i.support).replace(/\D/g,"")); afficherAnnonce(i.annonces); localStorage.setItem(cleFin(),i.finLe||""); licence(); const c=lireCache(); if(c){ c.vu=Date.now(); localStorage.setItem("BALEDI_HL",JSON.stringify(c)); } if(i.actif!==true) afficherBlocageLicence("Accès suspendu","Votre établissement a été suspendu par l'administrateur BALEDI."); }catch(e){}
 }
 
 async function actualiser(){
@@ -4444,7 +4456,7 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
   }
   init();
   applyAccessAndRefresh(); setTimeout(licence,500);
-  setInterval(surveillerLicenceCommerciale, 60000);
+  setInterval(surveillerLicenceCommerciale, 60000); setTimeout(surveillerLicenceCommerciale, 3000);
   setInterval(()=>{ const c=lireCache(); if(c&&Date.now()-c.vu>LIMITE) location.reload(); }, 600000);
   bandeau();
   document.addEventListener("visibilitychange", () => {
