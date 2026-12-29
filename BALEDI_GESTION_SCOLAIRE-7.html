@@ -9,6 +9,30 @@
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#2855DE">
 <link rel="apple-touch-icon" href="baledi-ecole-192.png">
+<script>/* BALEDI : guide de démarrage (tableau de bord) */
+(function(){
+  setInterval(function(){
+    var page=document.getElementById('dashboard'); if(!page||typeof DB==='undefined'||!DB) return;
+    var moi=window.BALEDI_AUTH&&window.BALEDI_AUTH.current&&window.BALEDI_AUTH.current();
+    var box=document.getElementById('bGuide');
+    var etapes=[['Nom et informations de l\'école','settings',!!(DB.settings&&DB.settings.school&&DB.settings.phone)],
+      ['Fixer les frais par classe','fees',Object.keys(DB.fees||{}).length>0],
+      ['Inscrire les élèves','inscription',(DB.students||[]).length>0]];
+    var masque=false; try{ masque=sessionStorage.getItem('BALEDI_GUIDE')==='non'; }catch(e){}
+    if(!moi||moi.role!=='Administrateur'||masque||etapes.every(function(x){return x[2];})){ if(box) box.remove(); return; }
+    var etat=etapes.map(function(x){return x[2]?1:0;}).join('');
+    if(box&&box.dataset.etat===etat) return;
+    if(box) box.remove();
+    box=document.createElement('div'); box.id='bGuide'; box.dataset.etat=etat; box.className='panel'; box.style.marginBottom='16px';
+    var titre=document.createElement('h3'); titre.textContent='🚀 Pour bien démarrer'; box.appendChild(titre);
+    etapes.forEach(function(x,i){ var b=document.createElement('button'); b.type='button'; b.className='btn light'; b.style.cssText='display:block;width:100%;text-align:left;margin-top:8px';
+      b.textContent=(x[2]?'✅ ':(i+1)+'. ')+x[0]; b.onclick=function(){ showPage(x[1]); }; box.appendChild(b); });
+    var f=document.createElement('button'); f.type='button'; f.className='btn light small'; f.style.marginTop='10px'; f.textContent='Masquer';
+    f.onclick=function(){ try{ sessionStorage.setItem('BALEDI_GUIDE','non'); }catch(e){} box.remove(); }; box.appendChild(f);
+    page.insertBefore(box,page.children[1]||null);
+  },2000);
+})();
+</script>
 <script>/* BALEDI : proposition d'installation à chaque ouverture */
 (function(){
   if(matchMedia('(display-mode: standalone)').matches||navigator.standalone) return;
@@ -1770,7 +1794,7 @@ function importCSVStudents(){
           }
           cells.push(cur); return cells.map(x=>x.trim());
         });
-        let ok=0, ko=0, errors=[];
+        let ok=0, ko=0, errors=[], doublons=[];
         rows.forEach((r,i)=>{
           if(!r[0]||!r[1]||!r[6]){ ko++; errors.push("Ligne "+(i+2)+" : Nom/Postnom/Section manquant"); return }
           const [nom,postnom,prenom,sexe,date,lieu,section,classe,option,pere,mere,responsable,tel,adresse,email] = r;
@@ -1778,12 +1802,14 @@ function importCSVStudents(){
           if(!validatePhone(tel)){ ko++; errors.push("Ligne "+(i+2)+" : Téléphone invalide"); return }
           const cl = classe||"1ère";
           const opt = (section==="Secondaire" && CLASSES_AVEC_OPTION.includes(cl)) ? (option||"") : "";
+          if(checkDuplicateStudent({nom,postnom,prenom,date,tel,adresse})){ doublons.push("Ligne "+(i+2)+" : "+[nom,postnom,prenom].filter(Boolean).join(" ")); return }
           DB.students.push({id:uid(), nom, postnom, prenom:prenom||"", sexe:sexe||"Masculin", date:date||"", lieu:lieu||"", section, classe:cl, option:opt, pere, mere, responsable, tel, adresse, email:email||"", photo:"", dateInscription:today()});
           ok++;
         });
         audit("Import CSV : "+ok+" élèves");
         notifAdd("Import CSV", ok+" élève(s) importé(s)");
-        save(); closeModal(); toast(ok+" importé(s)");
+        save(); closeModal(); toast(ok+" importé(s)"+(doublons.length?", "+doublons.length+" doublon(s) ignoré(s)":""));
+        if(doublons.length) alert("Doublons non importés :\n\n"+doublons.slice(0,20).join("\n")+(doublons.length>20?"\n… et "+(doublons.length-20)+" autre(s)":""));
         if(errors.length) alert("Erreurs :\n\n"+errors.slice(0,20).join("\n"));
       }catch(err){ toast("Fichier invalide", true) }
     };
