@@ -913,6 +913,9 @@ img,select,input,textarea{max-width:100%}
 <script>
 /* BALEDI : les grosses données vont dans IndexedDB (bien plus grand que localStorage) */
 (function(){
+  /* demander au navigateur de ne pas effacer automatiquement les données (il peut refuser) */
+  window.BALEDI_PROTEGE=!(navigator.storage&&navigator.storage.persist)?Promise.resolve(false):
+    navigator.storage.persisted().then(function(p){ return p||navigator.storage.persist(); }).catch(function(){ return false; });
   var mem=new Map(), P=Storage.prototype, G=P.getItem, S=P.setItem, R=P.removeItem, base=null;
   window.BALEDI_PRET=new Promise(function(ok){
     try{
@@ -1138,7 +1141,54 @@ const serie=()=>{ let s=localStorage.getItem("BALEDI_SERIE"); if(!s){ s=[...cryp
 const LIMITE=132*3600000;
 const hache=t=>{ let a=2166136261; for(let i=0;i<t.length;i++) a=Math.imul(a^t.charCodeAt(i),16777619); return t.length+":"+(a>>>0); };
 const lireCache=()=>{ try{ return JSON.parse(localStorage.getItem("BALEDI_HL"))||null; }catch(e){ return null; } };
-const garderVu=()=>{ const c=lireCache(); if(c) localStorage.setItem("BALEDI_VU_"+c.slug,JSON.stringify(_vu)); };
+const garderVu=()=>{ const c=lireCache(); if(!c) return; localStorage.setItem("BALEDI_VU_"+c.slug,JSON.stringify(_vu)); try{ localStorage.setItem("BALEDI_CHAMPS_"+c.slug,JSON.stringify(_champs)); }catch(e){} };
+/* ===== Deux appareils sur la même fiche : fusion champ par champ (élèves et personnel) ===== */
+let _champs={};
+const FUSION={eleves:"students",employes:"employees"};
+const norme=v=>{ if(v===null||v===undefined) return undefined; if(typeof v!=="object") return v; const o={}; Object.keys(v).sort().forEach(k=>{ const x=norme(v[k]); if(x!==undefined) o[k]=x; }); return Object.keys(o).length?o:undefined; };
+const empreinte=v=>{ const n=norme(v); return n===undefined?"":hache(JSON.stringify(n)); };
+function noterChamps(k,v){ if(!FUSION[k.split("/")[0]]) return; const h={}; for(const c in v) h[c]=empreinte(v[c]); _champs[k]=h; }
+const saisieOuverte=()=>{ const m=$("modalBody"); return !!(m&&m.getClientRects().length&&getComputedStyle(m).visibility!=="hidden"&&m.querySelector("form")); };
+/* rend null s'il faut réessayer plus tard, sinon la section où la fiche se trouve sur le serveur */
+async function fusionner(base,k,v,z){
+  const col=k.split("/")[0], avant=_champs[k];
+  if(!FUSION[col]||!avant||!SECS.includes(z)) return {z};
+  let srv=null, ou=z;
+  for(const s of [z,...SECS.filter(s=>s!==z&&droit(col,s,"v"))]){
+    try{ srv=await cloud(base+s+"/"+k); }catch(e){ if(e.code!==401) throw e; }
+    if(srv){ ou=s; break; }
+  }
+  if(!srv) return {z};
+  const prendre=[], conflits=[];
+  new Set([...Object.keys(avant),...Object.keys(v),...Object.keys(srv)]).forEach(c=>{
+    if(c==="_m"||c==="_s"||c==="_cl") return;
+    const a=avant[c]||"", l=empreinte(v[c]), r=empreinte(srv[c]);
+    if(r===a||r===l) return;
+    if(l===a){ if(c in srv||c[0]==="_") prendre.push(c); } else conflits.push(c);
+  });
+  if(prendre.length){
+    if(saisieOuverte()) return null;
+    const x=(DB[FUSION[col]]||[]).find(x=>cle(x.id)===k.slice(col.length+1));
+    if(x){
+      prendre.forEach(c=>{
+        if(c==="_prix"){ const p=DB.settings.prixEleve=DB.settings.prixEleve||{}; if(srv[c]) p[x.id]=srv[c]; else delete p[x.id]; }
+        else if(c==="_soldes"){ const e=DB.settings.etatSoldes=DB.settings.etatSoldes||{}; [1,2].forEach(n=>{ const q=(srv[c]||{})[n]; if(q) e[x.id+"|"+n]=q; else delete e[x.id+"|"+n]; }); }
+        else x[c]=srv[c];
+      });
+      _modifs++; _index=null; localStorage.setItem(STORE,JSON.stringify(DB));
+    }
+  }
+  if(conflits.length){
+    const noms={nom:"nom",postnom:"postnom",prenom:"prénom",tel:"téléphone",adresse:"adresse",date:"date",section:"section",classe:"classe",option:"option",sexe:"sexe",photo:"photo",_prix:"prix personnalisé",_soldes:"soldes"};
+    const qui=[v.nom||v.name,v.postnom,v.prenom].filter(Boolean).join(" ");
+    const court=y=>y===undefined||y===""?"(vide)":typeof y==="object"||String(y).length>40?"(autre valeur)":String(y);
+    const detail=conflits.map(c=>(noms[c]||c)+(c==="photo"?"":" : « "+court(v[c])+" » remplace « "+court(srv[c])+" »")).join(" ; ");
+    audit("Conflit entre deux appareils, "+qui+" — "+detail);
+    notifAdd("⚠️ Modifié sur deux appareils",qui+" — "+detail);
+    toast("⚠️ "+qui+" a aussi été modifié sur un autre appareil. Voir les notifications.",true);
+  }
+  return {z:ou, pris:prendre.length};
+}
 function enAttente(){ const d=documents(); return Object.keys(d).filter(k=>_vu[k]!==sceau(k,d[k])).length+Object.keys(_vu).filter(k=>!(k in d)).length; }
 function bandeau(){ let b=document.getElementById("bAttente"); const n=_charge?enAttente():0;
   if(!n&&navigator.onLine&&_serverOnline){ if(b) b.remove(); return; }
@@ -1151,7 +1201,7 @@ async function cloud(chemin,method,v,q){
   const r=await fetch(FIREBASE_URL+"/"+chemin+".json?auth="+_cloud.t+(q||""),{method:method||"GET",cache:"no-store",body:v===undefined?undefined:JSON.stringify(v)});
   if(!r.ok){ const e=new Error("HTTP "+r.status); e.code=r.status; throw e; } return r.json();
 }
-const MODULES={horaires:"horaires",discipline:"discipline",livres:"bibliotheque",prets:"bibliotheque",matieres:"notes",notes:"notes",stock:"stock",relances:"relances"};
+const MODULES={horaires:"horaires",discipline:"discipline",livres:"bibliotheque",prets:"bibliotheque",matieres:"notes",notes:"notes",stock:"stock",relances:"relances",departs:"departs",priseencharge:"priseencharge",arrivees:"arrivees"};
 const LETTRE={Maternelle:"M",Primaire:"P",Secondaire:"S"}, SECS=["M","P","S","X"];
 const estAdmin=()=>(lireCache()||{}).role==="Administrateur";
 const droit=(c,s,o)=>estAdmin()||!!(((((lireCache()||{}).droits||{})[c]||{})[s]||{})[o]);
@@ -1285,28 +1335,31 @@ async function loadAllFromServer(){
   DB.settings.prixEleve={...(DB.settings.prixEleve||{}),...prix}; DB.settings.etatSoldes={...(DB.settings.etatSoldes||{}),...soldes};
   const mods={...(DB.settings.modules||{})}, anciens=[];
   for(const m in MODULES){ const l=Object.values(r[MODULES[m]]||{}).filter(x=>x.m===m).map(x=>x.v);
-    if(l.length) mods[m]=l; else (mods[m]||[]).forEach((x,i)=>anciens.push(MODULES[m]+"/"+cle(m+"~"+(x.id!==undefined?x.id:i)))); }
+    if(l.length||m==="departs"||m==="priseencharge"||m==="arrivees") mods[m]=l; else (mods[m]||[]).forEach((x,i)=>anciens.push(MODULES[m]+"/"+cle(m+"~"+(x.id!==undefined?x.id:i)))); }
   DB.settings.modules=mods;
   DB.settings.school=DB.settings.school||_cloud.nomEcole;
   DB.settings.caisse=Object.values(r.caisse).map(c=>({...c,caissier:c.nom,statut:{ouverte:"ouverte",cloturee:"clôturée",validee:"validée"}[c.statut],fonds:c.fonds||{},dep:c.dep||{},compte:c.compte||{}}));
   [[EVENTS_KEY,(r.calendrier.evenements||{}).v],[TRASH_KEY,(r.corbeille.liste||{}).v]].forEach(([k,v])=>v?localStorage.setItem(k,v):localStorage.removeItem(k));
   localStorage.setItem(STORE,JSON.stringify(DB));
   _vu={}; const d=documents(); for(const k in d) _vu[k]=sceau(k,d[k]);
-  anciens.forEach(k=>delete _vu[k]); garderVu(); _serverOnline=true; _charge=true;
+  anciens.forEach(k=>delete _vu[k]); _champs={}; for(const k in d) noterChamps(k,d[k]); garderVu(); _serverOnline=true; _charge=true;
 }
 async function syncAllToServer(){
   if(!_charge) return false;
   const base="ecoles/"+slugEcole()+"/s/", d=documents(); let refus=0, panne=0;
   const ts={".sv":"timestamp"};
   const oter=async(k,z)=>{ await cloud(base+z+"/"+k,"DELETE"); await cloud(base+"X/suppressions/"+Date.now()+"_"+Math.random().toString(36).slice(2,8),"PUT",{c:z+"/"+k,_m:ts}); };
-  const envoi=async(k,v)=>{ const z=String(_vu[k]||"").split("|")[0];
+  let fusions=0;
+  const envoi=async(k,v)=>{ let z=String(_vu[k]||"").split("|")[0];
     try{
-      if(v===undefined){ await oter(k,z); delete _vu[k]; }
-      else{ const s=secDe(k,v); await cloud(base+s+"/"+k,"PUT",{...v,_m:ts}); if(SECS.includes(z)&&z!==s) await oter(k,z); _vu[k]=sceau(k,v); }
+      if(v===undefined){ await oter(k,z); delete _vu[k]; delete _champs[k]; }
+      else{ const f=await fusionner(base,k,v,z); if(!f) return; z=f.z; if(f.pris){ fusions++; v=documents()[k]||v; }
+        const s=secDe(k,v); await cloud(base+s+"/"+k,"PUT",{...v,_m:ts}); if(SECS.includes(z)&&z!==s) await oter(k,z); _vu[k]=sceau(k,v); noterChamps(k,v); }
     }catch(e){ e.code===401?refus++:panne++; } };
   const t=[]; for(const k in d) if(_vu[k]!==sceau(k,d[k])) t.push(()=>envoi(k,d[k]));
   for(const k in _vu){ const z=_vu[k].split("|")[0], c=k.split("/")[0]; if(!(k in d) && SECS.includes(z) && droit(c,z,"d") && !/^(parametres|options|frais|calendrier)/.test(k)) t.push(()=>envoi(k)); }
   for(let i=0;i<t.length;i+=20) await Promise.all(t.slice(i,i+20).map(f=>f())); _serverOnline=!panne; garderVu();
+  if(fusions&&!saisieOuverte()) try{ renderPage(currentPageId()); }catch(e){}
   if(refus) toast("⛔ "+refus+" modification(s) refusée(s) : droits insuffisants",true);
   bandeau();
   return !refus&&!panne;
@@ -1515,11 +1568,39 @@ function getFee(sec, cl, opt){
 function classOptions(sec, selected=""){ return (CLASSES[sec]||[]).map(c=>`<option value="${escAttr(c)}" ${c===selected?"selected":""}>${esc(c)}</option>`).join("") }
 function optionOptions(selected=""){ return `<option value="">— Choisir une option —</option>`+DB.options.map(o=>`<option value="${escAttr(o)}" ${o===selected?"selected":""}>${esc(o)}</option>`).join("") }
 function isClassWithOption(sec, cl){ return sec==="Secondaire" && CLASSES_AVEC_OPTION.includes(cl) }
-function feeFor(s,month){ const g=((DB.settings.prixEleve||{})[s.id]||{})[month]; if(g) return {...getFee(s.section,s.classe,s.option),minerval:g.minerval,currency:g.currency};
+/* ===== BALEDI : départs et prises en charge ===== */
+let _st=null;
+function statuts(){
+  if(_st) return _st;
+  const m=DB.settings.modules||{}, d=new Map(), p=new Map();
+  (m.departs||[]).forEach(x=>d.set(String(x.eleve),x)); (m.priseencharge||[]).forEach(x=>p.set(String(x.eleve),x));
+  const a=new Map(); (m.arrivees||[]).forEach(x=>a.set(String(x.eleve),x));
+  _st={d,p,a}; setTimeout(()=>{ _st=null; },0); return _st;
+}
+const departDe=id=>statuts().d.get(String(id))||null, pecDe=id=>statuts().p.get(String(id))||null;
+const actifs=()=>DB.students.filter(s=>!departDe(s.id));
+/* rang du premier mois à payer (0 = Septembre, valeur par défaut) */
+const rangArrivee=id=>{ const a=statuts().a.get(String(id)); return a?Math.max(0,MONTHS.indexOf(a.mois)):0; };
+/* rang du mois scolaire d'une date (0 = Septembre) ; juillet-août : avant la rentrée = -1, après l'année = 10 */
+function rangMois(date){
+  const a=Number(String(date||"").slice(0,4)), m=Number(String(date||"").slice(5,7));
+  if(m>=9) return m-9; if(m>=1&&m<=6) return m+3;
+  return a<=Number(String(DB.settings.year||"").slice(0,4))?-1:MONTHS.length;
+}
+function estDu(s,month){
+  const i=MONTHS.indexOf(month); if(i<0) return true;
+  if(i<rangArrivee(s.id)) return false;
+  const d=departDe(s.id); if(d && (d.type==="Décès" || i>rangMois(d.date))) return false;
+  const p=pecDe(s.id); if(p && i>=Math.max(0,MONTHS.indexOf(p.depuis))) return false;
+  return true;
+}
+function feeFor(s,month){ const q=prixDe(s,month); return estDu(s,month)?q:{...q,minerval:0}; }
+function prixDe(s,month){ const g=((DB.settings.prixEleve||{})[s.id]||{})[month]; if(g) return {...getFee(s.section,s.classe,s.option),minerval:g.minerval,currency:g.currency};
   const f=getFee(s.section,s.classe,s.option), r=DB.fees[classKey(s.section,s.classe,s.option)]||DB.fees[s.section+"|"+s.classe]||{};
   const i=MONTHS.indexOf(month), a=(r.hist||[]).find(x=>i>=0&&i<x.fin);
   return a?{...f,minerval:a.minerval,currency:a.currency}:f; }
 function isMinervalPaid(sid, month){
+  const el=eleveDe(sid); if(el && !estDu(el,month)) return true;
   const l=paiementsDe(sid).filter(p=>p.type===TYPE_MINERVAL && p.month===month);
   if(!l.length) return false;
   const s=eleveDe(sid); if(!s) return true;
@@ -1564,7 +1645,7 @@ function validateEmail(email){
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 function isStudentAtRisk(s){
-  if(!s || !s.id) return false;
+  if(!s || !s.id || departDe(s.id)) return false;
   const prog = minervalProgress(s);
   const enrolDate = s.date || s.dateInscription;
   let daysSinceEnrol = 999;
@@ -1663,6 +1744,7 @@ function studentForm(id=null){
       <div class="field"><label>Téléphone</label><input name="tel" id="sTel" value="${escAttr(s.tel)}" placeholder="0977300472"><div class="mini" id="sTelErr" style="color:var(--danger);display:none">Format invalide</div></div>
       <div class="field"><label>Email</label><input name="email" id="sEmail" type="email" value="${escAttr(s.email)}"><div class="mini" id="sEmailErr" style="color:var(--danger);display:none">Format invalide</div></div>
       <div class="field full"><label>Adresse</label><input name="adresse" value="${escAttr(s.adresse)}"></div>
+      ${!id&&window.champArrivee?champArrivee():""}
       <div class="field"><label>Section *</label><select name="section" id="studentSection">${SECTIONS.map(x=>`<option ${x===sec0?"selected":""}>${x}</option>`).join("")}</select></div>
       <div class="field"><label>Classe *</label><select name="classe" id="studentClass">${classOptions(sec0, cl0)}</select></div>
       <div class="field full" id="optionField" style="${needsOption?"":"display:none"}">
@@ -1717,8 +1799,9 @@ function studentForm(id=null){
       const dup = checkDuplicateStudent(f, id);
       if(dup && !confirm(`⚠️ Élève similaire : ${nameOf(dup)} — ${dup.section} ${classeDisplay(dup)}.\n\nModifier quand même ?`)) return;
     }
+    const premierMois=f.premierMois; delete f.premierMois;
     if(id){ Object.assign(s, f, {photo:photoData}); audit("Modif élève : "+nameOf(s)) }
-    else { DB.students.push({...f, id:uid(), photo:photoData, dateInscription: today()}); audit("Inscription : "+[f.nom,f.postnom].filter(Boolean).join(" ")); notifAdd("Nouvel élève", nameOf(f)+" inscrit en "+f.section+" "+f.classe) }
+    else { const nid=uid(); DB.students.push({...f, id:nid, photo:photoData, dateInscription: today()}); if(premierMois&&premierMois!==MONTHS[0]) noterArrivee(nid,premierMois); audit("Inscription : "+[f.nom,f.postnom].filter(Boolean).join(" ")); notifAdd("Nouvel élève", nameOf(f)+" inscrit en "+f.section+" "+f.classe) }
     closeModal(); save(); toast(id?"Modifié":"Inscrit");
   };
 }
@@ -1726,8 +1809,10 @@ function deleteStudent(id){
   if(!requirePerm("students_delete")) return;
   const s = DB.students.find(x=>String(x.id)===String(id));
   if(!s) return;
-  if(!confirm(`Supprimer ${nameOf(s)} ? Il ira dans la corbeille (récupérable 30j).`)) return;
   const payments = DB.payments.filter(p=>String(p.studentId)===String(id));
+  const sommes = {}; payments.forEach(p=>{ const c=p.currency||"USD"; sommes[c]=(sommes[c]||0)+(Number(p.amount)||0) });
+  const avis = payments.length ? `\n\n⚠️ Ses ${payments.length} paiement(s) (${Object.keys(sommes).map(c=>money(sommes[c])+" "+c).join(" + ")}) seront aussi retirés des recettes. Ils reviendront si vous restaurez l'élève.` : "";
+  if(!confirm(`Supprimer ${nameOf(s)} ? Il ira dans la corbeille (récupérable 30j).${avis}`)) return;
   const presence = DB.studentPresence.filter(p=>String(p.studentId)===String(id));
   const backup = {...s, _payments:payments, _presence:presence};
   DB.students = DB.students.filter(x=>String(x.id)!==String(id));
@@ -1874,10 +1959,27 @@ function paymentForm(id=null){
     const receivedBy = me ? (me.name || me.username) : "—";
     function nextReceipt(){ const n = String(DB.receipt++).padStart(6,"0"); return fmt.replace("{N}", n)+"-"+serie() }
     const base = {studentId:f.studentId, studentName:nameOf(s), section:s.section, classe:s.classe, option:s.option||"", amount, currency:f.currency, date:f.date, mode:f.mode, obs:f.obs, rate, receivedBy};
+    /* trop-perçu : demander confirmation si le montant dépasse le reste à payer */
+    function depasse(type, mois){
+      let total = 0, dev = "";
+      (type===TYPE_MINERVAL ? mois : [""]).forEach(m=>{
+        const t = type===TYPE_ETAT_1?1:type===TYPE_ETAT_2?2:0;
+        if(type!==TYPE_MINERVAL && !t) return;
+        const q = t ? getFee(s.section,s.classe,s.option) : feeFor(s,m);
+        const du = t ? (t===1?q.etat1:q.etat2) : q.minerval, d = t ? q.etatCurrency : q.currency;
+        if(!(du>0)) return;
+        if(!id && (t ? isEtatPaid(s.id,t) : isMinervalPaid(s.id,m))) return;
+        const deja = paiementsDe(s.id).filter(x=>x.type===type && (t||x.month===m) && !(id && String(x.id)===String(id)));
+        const plus = totalVerse([base],d) - Math.max(0, du-totalVerse(deja,d));
+        if(plus > (f.currency===d ? 0.01 : du*0.01)){ total += plus; dev = d; }
+      });
+      return !total || confirm(`⚠️ Ce montant dépasse de ${money(Math.round(total*100)/100)} ${dev} ce que l'élève doit. Continuer ?`);
+    }
     if(id){
       let type = f.type, month = "";
       if(type==="Autres frais") type = f.otherType||"Autres frais";
       if(type===TYPE_MINERVAL){ const m = Array.from(document.querySelectorAll('#monthGrid input:checked:not(:disabled)')).map(x=>x.value); month = m[0]||""; if(!month) return toast("Mois requis", true) }
+      if(!depasse(type,[month])) return;
       Object.assign(p, {...base, type, month}); audit("Modif paiement : "+p.receipt);
       closeModal(); save(); toast("Modifié"); return;
     }
@@ -1886,6 +1988,7 @@ function paymentForm(id=null){
       if(!months.length) return toast("Cochez au moins un mois", true);
       const already = months.filter(m=>isMinervalPaid(f.studentId, m));
       if(already.length && !confirm(`⚠️ ${already.length} mois déjà payés :\n${already.join(", ")}\n\nContinuer ?`)) return;
+      if(!depasse(TYPE_MINERVAL,months)) return;
       months.forEach(m=>{ DB.payments.push({...base, id:uid(), type:TYPE_MINERVAL, month:m, receipt:nextReceipt()}) });
       audit(`Paiement minerval ${nameOf(s)} : ${months.join(",")} — ${amount} ${f.currency}`);
       notifAdd("Paiement reçu", `${nameOf(s)} — ${money(amount)} ${f.currency} (${months.join(", ")})`);
@@ -1894,6 +1997,7 @@ function paymentForm(id=null){
       let type = f.type; if(type==="Autres frais") type = f.otherType||"Autres frais";
       if(type===TYPE_ETAT_1 && isEtatPaid(f.studentId,1) && !confirm("⚠️ 1ère tranche déjà payée. Continuer ?")) return;
       if(type===TYPE_ETAT_2 && isEtatPaid(f.studentId,2) && !confirm("⚠️ 2ème tranche déjà payée. Continuer ?")) return;
+      if(!depasse(type,[""])) return;
       DB.payments.push({...base, id:uid(), type, month:"", receipt:nextReceipt()});
       audit(`Paiement ${type} : ${nameOf(s)} — ${amount} ${f.currency}`);
       notifAdd("Paiement reçu", `${nameOf(s)} — ${money(amount)} ${f.currency} (${type})`);
@@ -2298,7 +2402,7 @@ function studentProfile(id){
   const s = DB.students.find(x=>String(x.id)===String(id)); if(!s) return toast("Introuvable", true);
   const payments = DB.payments.filter(p=>String(p.studentId)===String(id));
   const paid = payments.reduce((a,p)=>a+usdPayment(p),0);
-  const mStat = minervalStatus(s); const mPaid = mStat.filter(x=>x.paid).length;
+  const mStat = minervalStatus(s); const mPaid = mStat.filter(x=>x.paid&&estDu(s,x.month)).length;
   const etatT1 = isEtatPaid(s.id,1); const etatT2 = isEtatPaid(s.id,2);
   const atRisk = isStudentAtRisk(s);
   const rows = payments.slice().reverse().map(p=>`<tr><td>${esc(p.date)}</td><td>${esc(p.receipt)}</td><td>${esc(p.type)}${p.month?" — "+esc(p.month):""}</td><td><b>${money(p.amount)} ${esc(p.currency)}</b></td></tr>`).join("")||`<tr><td colspan="4" class="empty">Aucun paiement.</td></tr>`;
@@ -2308,7 +2412,7 @@ function studentProfile(id){
       <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap">
         <div>${s.photo?`<img src="${escAttr(s.photo)}" style="width:120px;height:140px;object-fit:cover;border-radius:14px;border:1px solid var(--line)">`
           :`<div style="width:120px;height:140px;border-radius:14px;background:var(--primary-soft);display:flex;align-items:center;justify-content:center;font-size:38px;font-weight:800;color:var(--primary)">B</div>`}</div>
-        <div style="flex:1;min-width:240px"><h2 style="margin:0 0 6px;font-size:20px">${esc(nameOf(s))}${atRisk?'<span class="risque-badge">⚠ à risque</span>':""}</h2>
+        <div style="flex:1;min-width:240px"><h2 style="margin:0 0 6px;font-size:20px">${esc(nameOf(s))}${atRisk?'<span class="risque-badge">⚠ à risque</span>':""}${mention(s.id)}</h2>
           <div class="mini">${esc(s.section)} — <b>${esc(classeDisplay(s))}</b></div>
           <p style="margin-top:12px;line-height:1.9;font-size:13.5px">
             <b>Sexe :</b> ${esc(s.sexe||"—")}<br><b>Naissance :</b> ${esc(s.date||"—")} ${s.lieu?" à "+esc(s.lieu):""}<br>
@@ -2317,7 +2421,7 @@ function studentProfile(id){
       </div>
       <h3 style="margin-top:22px;font-size:13px;color:var(--muted);text-transform:uppercase">Minerval — ${mPaid}/${MONTHS.length}</h3>
       <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:10px">
-        ${mStat.map(x=>`<div class="month-chip ${x.paid?"paid":"unpaid"}"><b>${esc(x.month)}</b>${x.paid?"✓":"✗"}</div>`).join("")}
+        ${mStat.map(x=>!estDu(s,x.month)?`<div class="month-chip"><b>${esc(x.month)}</b>–</div>`:`<div class="month-chip ${x.paid?"paid":"unpaid"}"><b>${esc(x.month)}</b>${x.paid?"✓":"✗"}</div>`).join("")}
       </div>
       <h3 style="margin-top:22px;font-size:13px;color:var(--muted);text-transform:uppercase">Frais État</h3>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
@@ -2329,6 +2433,7 @@ function studentProfile(id){
       <div class="table-wrap" style="margin-top:10px"><table class="table"><thead><tr><th>Date</th><th>Reçu</th><th>Motif</th><th>Montant</th></tr></thead><tbody>${rows}</tbody></table></div>
     </div>
     <div class="modal-actions no-print"><button class="btn light" onclick="closeModal()">Fermer</button>
+      ${boutonsStatut(s)}
       ${can("students_edit")?`<button class="btn purple" onclick="closeModal();transferStudent(${Number(s.id)})">🔄 Transférer</button>`:""}
       ${can("students_view")?`<button class="btn light" onclick="closeModal();attestationStudent(${Number(s.id)})">📄 Attestation</button>`:""}
       ${manyBtns}<button class="btn" onclick="printArea('.print-area')">🖨 Imprimer</button></div>`);
@@ -2411,7 +2516,7 @@ function doExportCSV(type){
   else if(type==="expenses"){ rows=[["Motif","Catégorie","Montant","Devise","Date","Réf"]]; DB.expenses.forEach(x=>rows.push([x.label,x.cat,x.amount,x.currency,x.date,x.ref||""])) }
   else if(type==="employees"){ rows=[["Nom","Postnom","Prénom","Fonction","Section","Cours","Salaire","Devise","Statut"]]; DB.employees.forEach(e=>rows.push([e.nom,e.postnom,e.prenom,e.fonction,e.section,e.cours,e.salaire,e.devise,e.statut])) }
   else if(type==="tasks"){ rows=[["Titre","Description","Assigné à","Créé par","Priorité","Statut","Échéance","Créé le","Terminé le"]]; DB.tasks.forEach(t=>{ const a=window.BALEDI_AUTH.users().find(u=>u.id===t.assignedTo); const c=window.BALEDI_AUTH.users().find(u=>u.id===t.createdBy); rows.push([t.title,t.desc,a?a.name:"—",c?c.name:"—",t.priority,t.status,t.dueDate||"",t.createdAt,t.completedAt||""]) }) }
-  else if(type==="debtors"){ rows=[["Nom","Section","Classe","Responsable","Téléphone","Mois payés","Mois dus"]]; DB.students.forEach(s=>{ const mpaid=minervalProgress(s).paid; const mdue=MONTHS.length-mpaid; if(mdue>0) rows.push([nameOf(s),s.section,classeDisplay(s),s.responsable||"",s.tel||"",mpaid,mdue]) }) }
+  else if(type==="debtors"){ rows=[["Nom","Section","Classe","Responsable","Téléphone","Mois payés","Mois dus"]]; actifs().forEach(s=>{ const mpaid=minervalProgress(s).paid; const mdue=MONTHS.length-mpaid; if(mdue>0) rows.push([nameOf(s),s.section,classeDisplay(s),s.responsable||"",s.tel||"",mpaid,mdue]) }) }
   else return;
   downloadFile(`BALEDI_${type}_${today()}.csv`, toCSV(rows));
   toast("Export effectué"); closeModal();
@@ -2560,7 +2665,7 @@ function renderPeList(){
   if(!$("peList")) return;
   const date = $("peDate").value||today();
   const sec = $("peSection").value, cl = $("peClasse").value, opt = $("peOption").value;
-  let students = DB.students.filter(s=>s.section===sec && s.classe===cl);
+  let students = actifs().filter(s=>s.section===sec && s.classe===cl);
   if(isClassWithOption(sec, cl) && opt) students = students.filter(s=>s.option === opt);
   $("peCount").textContent = `${students.length} élève(s) — ${date}`;
   if(!students.length){ $("peList").innerHTML = `<div class="empty">Aucun élève.</div>`; return }
@@ -2581,7 +2686,7 @@ function peMarkAll(status){ document.querySelectorAll('#peList input[type="radio
 function savePresenceEleves(){
   if(!requirePerm("presence_mark")) return;
   const date = $("peDate").value, sec = $("peSection").value, cl = $("peClasse").value, opt = $("peOption").value;
-  let students = DB.students.filter(s=>s.section===sec && s.classe===cl);
+  let students = actifs().filter(s=>s.section===sec && s.classe===cl);
   if(isClassWithOption(sec, cl) && opt) students = students.filter(s=>s.option === opt);
   if(!students.length) return toast("Aucun élève", true);
   const t = new Date().toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
@@ -2851,7 +2956,7 @@ function renderDebtors(){
   const section = $("debtorSection").value;
   const type = $("debtorType").value;
   let list = [];
-  DB.students.forEach(s=>{
+  actifs().forEach(s=>{
     if(section && s.section!==section) return;
     const prog = minervalProgress(s);
     if(type==="month"){ if(!isMinervalPaid(s.id, month)) list.push({s, mp:prog.paid, reason:"Non payé "+month}) }
@@ -2912,7 +3017,7 @@ function debtorBulkSms(){
   const month = $("debtorMonth").value||currentSchoolMonth();
   const section = $("debtorSection").value;
   const type = $("debtorType").value;
-  let list = DB.students.filter(s=>!section || s.section===section);
+  let list = actifs().filter(s=>!section || s.section===section);
   list = list.filter(s => {
     const prog = minervalProgress(s);
     if(type==="month") return !isMinervalPaid(s.id, month);
@@ -2943,8 +3048,8 @@ function generateBilanMensuel(){
   const totalRev = payments.reduce((a,p)=>a+usdPayment(p),0);
   const expenses = DB.expenses.filter(x=>monthFromDate(x.date)===month);
   const totalExp = expenses.reduce((a,x)=>a+usdExpense(x),0);
-  const totalStudents = DB.students.length;
-  const studentsOK = DB.students.filter(s=>isMinervalPaid(s.id, month)).length;
+  const totalStudents = actifs().length;
+  const studentsOK = actifs().filter(s=>isMinervalPaid(s.id, month)).length;
   const rate = totalStudents ? ((studentsOK/totalStudents)*100).toFixed(1) : 0;
   $("bmInfo").textContent = `${payments.length} paiement(s) — ${expenses.length} dépense(s)`;
   $("bmReport").innerHTML = `
@@ -2970,9 +3075,9 @@ function generateBilanAnnuel(){
   const exp = DB.expenses.reduce((a,x)=>a+usdExpense(x),0);
   const bal = rev-exp;
   const topPayers = DB.students.map(s=>({s, paid:paidBy(s.id)})).sort((a,b)=>b.paid-a.paid).slice(0,10);
-  const topDebtors = DB.students.map(s=>({s, due:MONTHS.length-minervalProgress(s).paid})).filter(x=>x.due>0).sort((a,b)=>b.due-a.due).slice(0,10);
+  const topDebtors = actifs().map(s=>({s, due:MONTHS.length-minervalProgress(s).paid})).filter(x=>x.due>0).sort((a,b)=>b.due-a.due).slice(0,10);
   const classStats = {};
-  DB.students.forEach(s=>{
+  actifs().forEach(s=>{
     const k = classKey(s.section, s.classe, s.option);
     if(!classStats[k]) classStats[k] = {sec:s.section, cl:s.classe, opt:s.option||"", count:0, ok:0};
     classStats[k].count++;
@@ -3064,12 +3169,13 @@ function generateMonthlyReport(){
 }
 
 function renderDashboard(){
-  const mat = DB.students.filter(s=>s.section==="Maternelle").length;
-  const prim = DB.students.filter(s=>s.section==="Primaire").length;
-  const sec = DB.students.filter(s=>s.section==="Secondaire").length;
+  const inscrits = actifs();
+  const mat = inscrits.filter(s=>s.section==="Maternelle").length;
+  const prim = inscrits.filter(s=>s.section==="Primaire").length;
+  const sec = inscrits.filter(s=>s.section==="Secondaire").length;
   const rev = DB.payments.reduce((a,p)=>a+usdPayment(p),0);
   const exp = DB.expenses.reduce((a,x)=>a+usdExpense(x),0);
-  $("dStudents").textContent = DB.students.length;
+  $("dStudents").textContent = inscrits.length;
   $("dMat").textContent = mat; $("dPrimary").textContent = prim; $("dSecondary").textContent = sec;
   $("dEmployees").textContent = DB.employees.filter(e=>e.statut!=="Inactif").length;
   $("dRevenue").textContent = money(rev)+" USD";
@@ -3079,13 +3185,14 @@ function renderDashboard(){
   const recent = DB.payments.slice().reverse().slice(0,6);
   $("recentPayments").innerHTML = recent.length ? recent.map(p=>`<tr><td>${esc(p.receipt)}</td><td>${esc(p.studentName)}</td><td>${esc(p.type)}${p.month?" — "+esc(p.month):""}</td><td><b>${money(p.amount)} ${esc(p.currency)}</b></td><td>${esc(p.date)}</td></tr>`).join("") : `<tr><td colspan="5" class="empty">Aucun paiement.</td></tr>`;
   const cm = currentSchoolMonth();
-  const okMonth = DB.students.filter(s=>isMinervalPaid(s.id,cm)).length;
+  const okMonth = inscrits.filter(s=>isMinervalPaid(s.id,cm)).length;
   const me = window.BALEDI_AUTH ? window.BALEDI_AUTH.current() : null;
   const myTasks = me ? DB.tasks.filter(t=>t.assignedTo===me.id && (t.status==="À faire"||t.status==="En cours")).length : 0;
-  $("quickState").innerHTML = `<b>${DB.students.length}</b> élèves, <b>${DB.payments.length}</b> paiements, <b>${DB.expenses.length}</b> dépenses.<br>
+  $("quickState").innerHTML = `<b>${inscrits.length}</b> élèves, <b>${DB.payments.length}</b> paiements, <b>${DB.expenses.length}</b> dépenses.<br>
     Minerval <b>${esc(cm)}</b> : <b>${okMonth}</b> à jour.<br>Taux : <b>${money(DB.settings.rate)} CDF/USD</b>
     ${myTasks?`<br><br>📋 Vous avez <b>${myTasks}</b> tâche(s). <button class="btn light small" onclick="showPage('tasks')">Voir →</button>`:""}`;
   renderAlerts(rev, exp, cm, okMonth);
+  try{ window.renderPrevision&&window.renderPrevision(); }catch(e){ console.error(e); }
   renderChartMonthly();
   renderChartSections(mat, prim, sec);
   renderComparison();
@@ -3094,9 +3201,9 @@ function renderAlerts(rev, exp, cm, okMonth){
   const box = $("alertBox"); if(!box) return;
   let html = "";
   let alertCount = 0;
-  const notOK = DB.students.length - okMonth;
+  const notOK = actifs().length - okMonth;
   if(notOK>0){ html += `<div class="alert-box warn" onclick="showPage('debtors')"><span class="alert-icon">⚠</span><div class="alert-text"><b>${notOK} élève(s)</b> non à jour pour ${esc(cm)}</div><span>→</span></div>`; alertCount++ }
-  const neverPaid = DB.students.filter(s=>minervalProgress(s).paid===0).length;
+  const neverPaid = actifs().filter(s=>minervalProgress(s).paid===0).length;
   if(neverPaid>0){ html += `<div class="alert-box danger" onclick="showPage('debtors')"><span class="alert-icon">🚨</span><div class="alert-text"><b>${neverPaid} élève(s)</b> n'ont jamais payé</div><span>→</span></div>`; alertCount++ }
   const mRev = DB.payments.filter(p=>monthFromDate(p.date)===cm).reduce((a,p)=>a+usdPayment(p),0);
   const mExp = DB.expenses.filter(x=>monthFromDate(x.date)===cm).reduce((a,x)=>a+usdExpense(x),0);
@@ -3105,6 +3212,7 @@ function renderAlerts(rev, exp, cm, okMonth){
   if(lateTasks>0){ html += `<div class="alert-box warn" onclick="showPage('tasks')"><span class="alert-icon">📋</span><div class="alert-text"><b>${lateTasks} tâche(s)</b> en retard</div><span>→</span></div>`; alertCount++ }
   const atRisk = DB.students.filter(s=>isStudentAtRisk(s)).length;
   if(atRisk>0){ html += `<div class="alert-box danger" onclick="showPage('debtors')"><span class="alert-icon">🎯</span><div class="alert-text"><b>${atRisk} élève(s)</b> à risque (3+ mois de retard)</div><span>→</span></div>`; alertCount++ }
+  (window.alertesEleves?window.alertesEleves():[]).forEach(a=>{ html+=a; alertCount++; });
   if(!html) html = `<div class="alert-box ok"><span class="alert-icon">✅</span><div class="alert-text">Aucune alerte. Tout va bien !</div></div>`;
   box.innerHTML = html;
   window._activeAlertsCount = alertCount;
@@ -3193,7 +3301,7 @@ function renderStudents(){
       <td><input type="checkbox" class="sel-chk student-chk" value="${escAttr(s.id)}"></td>
       <td>${s.photo?`<img src="${escAttr(s.photo)}" style="width:38px;height:38px;object-fit:cover;border-radius:9px;border:1px solid var(--line)">`
       :`<div style="width:38px;height:38px;border-radius:9px;background:var(--primary-soft);display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--primary);font-size:14px">B</div>`}</td>
-      <td><b class="truncate" title="${escAttr(nameOf(s))}">${esc(nameOf(s))}</b>${isStudentAtRisk(s)?'<span class="risque-badge">⚠</span>':""}<div class="mini">${esc(s.tel||"")}</div></td>
+      <td><b class="truncate" title="${escAttr(nameOf(s))}">${esc(nameOf(s))}</b>${isStudentAtRisk(s)?'<span class="risque-badge">⚠</span>':""}${mention(s.id)}<div class="mini">${esc(s.tel||"")}</div></td>
       <td>${esc(s.section)}</td>
       <td><b>${esc(s.classe)}</b>${s.option&&CLASSES_AVEC_OPTION.includes(s.classe)?`<div class="mini" style="color:var(--purple);font-weight:600">${esc(s.option)}</div>`:""}</td>
       <td><span class="truncate">${esc(s.responsable||"—")}</span></td>
@@ -3264,11 +3372,11 @@ function renderClasses(){
       return !q || `${sec} ${classe} ${option} ${f.minerval}`.toLowerCase().includes(q);
     });
     if(!filtered.length) continue;
-    const totalSec = DB.students.filter(s=>s.section===sec).length;
+    const totalSec = actifs().filter(s=>s.section===sec).length;
     totalShown += filtered.length;
     html += `<div class="panel" style="grid-column:1/-1"><div class="panel-head"><h3>${sec}</h3><span class="badge info">${totalSec} élève(s)</span></div><div class="grid class-grid">`;
     filtered.forEach(({classe, option})=>{
-      const n = DB.students.filter(s=>s.section===sec && s.classe===classe && (option ? s.option===option : (isClassWithOption(sec,classe) ? !s.option : true))).length;
+      const n = actifs().filter(s=>s.section===sec && s.classe===classe && (option ? s.option===option : (isClassWithOption(sec,classe) ? !s.option : true))).length;
       if(!option && isClassWithOption(sec, classe) && n===0) return;
       const f = getFee(sec, classe, option);
       const feeLabel = f.minerval>0 ? `${money(f.minerval)} ${f.currency} / mois` : "Non défini";
@@ -3292,8 +3400,8 @@ function openClass(sec, classe, option=""){
   const headMonths = MONTHS.map(m=>`<th title="${escAttr(m)}">${esc(m.slice(0,3))}</th>`).join("");
   const rows = list.length ? list.map(s=>{
     const ms = minervalStatus(s); const e1 = isEtatPaid(s.id,1), e2 = isEtatPaid(s.id,2);
-    const cells = ms.map(x=>`<td><span class="chk ${x.paid?"y":"n"}">${x.paid?"✓":"✕"}</span></td>`).join("");
-    return `<tr><td class="name">${esc(nameOf(s))}</td>${cells}<td><span class="chk ${e1?"y":"n"}">${e1?"✓":"✕"}</span></td><td><span class="chk ${e2?"y":"n"}">${e2?"✓":"✕"}</span></td></tr>`;
+    const cells = ms.map(x=>!estDu(s,x.month)?`<td><span class="chk">–</span></td>`:`<td><span class="chk ${x.paid?"y":"n"}">${x.paid?"✓":"✕"}</span></td>`).join("");
+    return `<tr><td class="name">${esc(nameOf(s))}${mention(s.id)}</td>${cells}<td><span class="chk ${e1?"y":"n"}">${e1?"✓":"✕"}</span></td><td><span class="chk ${e2?"y":"n"}">${e2?"✓":"✕"}</span></td></tr>`;
   }).join("") : `<tr><td colspan="${MONTHS.length+3}" class="empty">Aucun élève.</td></tr>`;
   const title = option ? `${classe} — ${option} (${sec})` : `${classe} — ${sec}`;
   openModal(title, `
@@ -3318,6 +3426,7 @@ function scheduleFeeAutoSave(){
   _feeSaveTimer = setTimeout(()=>toast("Cliquez sur « Enregistrer » pour appliquer"), 600);
 }
 function renderFees(){
+  if(window.renderDatesEtat) window.renderDatesEtat();
   const canEdit = can("fees_edit");
   let html = "";
   for(const sec of SECTIONS){
@@ -3526,7 +3635,7 @@ function renderPresence(){
       <td><span class="badge ${p.status==="Présent"?"ok":p.status==="Retard"?"warn":"bad"}">${esc(p.status)}</span></td>
       <td>${esc(p.time||"—")}</td>
       <td>${canDel?`<button class="btn danger small" onclick="deletePresence(${Number(p.id)})">Suppr.</button>`:""}</td></tr>`).join("") : `<tr><td colspan="5" class="empty">Aucune présence.</td></tr>`;
-  $("markPresence").style.display = can("presence_mark")?"":"none";
+  $("markPresence").style.display = can("presence_mark")&&SECS.some(c=>droit("presences_personnel",c,"c")||droit("presences_personnel",c,"m"))?"":"none";
 }
 
 function renderFinance(){
@@ -3563,11 +3672,11 @@ function renderReports(){
   const exp = DB.expenses.reduce((a,x)=>a+usdExpense(x),0);
   const bal = rev-exp;
   const cm = currentSchoolMonth();
-  const okMonth = DB.students.filter(s=>isMinervalPaid(s.id,cm)).length;
-  const okEtat = DB.students.filter(s=>isEtatPaid(s.id,1)&&isEtatPaid(s.id,2)).length;
+  const okMonth = actifs().filter(s=>isMinervalPaid(s.id,cm)).length;
+  const okEtat = actifs().filter(s=>isEtatPaid(s.id,1)&&isEtatPaid(s.id,2)).length;
   $("reportBox").innerHTML = `
     <div class="grid stats">
-      <div class="stat"><span class="stat-label">Élèves</span><div class="stat-value">${DB.students.length}</div><div class="stat-sub">${DB.students.filter(s=>s.section==="Maternelle").length} mat • ${DB.students.filter(s=>s.section==="Primaire").length} prim • ${DB.students.filter(s=>s.section==="Secondaire").length} sec</div></div>
+      <div class="stat"><span class="stat-label">Élèves</span><div class="stat-value">${actifs().length}</div><div class="stat-sub">${actifs().filter(s=>s.section==="Maternelle").length} mat • ${actifs().filter(s=>s.section==="Primaire").length} prim • ${DB.students.filter(s=>s.section==="Secondaire").length} sec</div></div>
       <div class="stat"><span class="stat-label">Paiements</span><div class="stat-value">${DB.payments.length}</div><div class="stat-sub">Recettes : ${money(rev)} USD</div></div>
       <div class="stat"><span class="stat-label">Employés</span><div class="stat-value">${DB.employees.length}</div><div class="stat-sub">${DB.employees.filter(e=>e.statut!=="Inactif").length} actifs</div></div>
       <div class="stat"><span class="stat-label">État complet</span><div class="stat-value">${okEtat}</div><div class="stat-sub">Minerval ${esc(cm)} : ${okMonth}</div></div>
@@ -3657,7 +3766,7 @@ function renderPalmares(){
   if(!$("palReport")) return;
   const topPayers = DB.students.map(s=>({s, paid:paidBy(s.id)})).filter(x=>x.paid>0).sort((a,b)=>b.paid-a.paid).slice(0,10);
   const classStats = {};
-  DB.students.forEach(s=>{
+  actifs().forEach(s=>{
     const k = classKey(s.section, s.classe, s.option);
     if(!classStats[k]) classStats[k] = {sec:s.section, cl:s.classe, opt:s.option||"", count:0, ok:0};
     classStats[k].count++;
@@ -4012,7 +4121,8 @@ function applyAccessAndRefresh(){
       calendrier:"calendar_manage",
       audit:"audit_view", settings:"settings_edit"
     }[p];
-    const show = pagePerm ? can(pagePerm) : true;
+    const col = {presence:"presences_personnel", presenceEleves:"presences_eleves"}[p];
+    const show = (pagePerm ? can(pagePerm) : true) && (!col || SECS.some(c=>droit(col,c,"v")));
     el.style.display = show ? "" : "none";
   });
   const du = $("drawerUser"), dr = $("drawerRole"), da = $("drawerAvatar");
@@ -4166,7 +4276,9 @@ function init(){
       panel.classList.add("open");
     };
 
+    $("helpBtn").addEventListener("click", ()=>{ setTimeout(()=>window.BALEDI_PROTEGE.then(ok=>{ const e=$("apProtege"); if(e) e.textContent=ok?"Oui":"Non"; }),0); });
     $("helpBtn").onclick = () => openModal("ℹ️ À propos", `
+      <p>Données protégées sur cet appareil : <b id="apProtege">…</b></p>
       <div class="notice"><b>BALEDI GESTION SCOLAIRE</b><br><br>
       <b>Version BALEDI GESTION SCOLAIRE :</b><br>
       ✅ Licence vérifiée auprès de BALEDI SUPER ADMIN PRO MAX<br>
@@ -4391,6 +4503,8 @@ function chargerLocal(c){
   _cloud=_cloud||{uid:c.uid,fin:0}; _cloud.nomEcole=c.nom;
   const brut=localStorage.getItem(STORE); DB=normalizeDB(JSON.parse(brut||"null")); watchdogCheckDB();
   try{ _vu=brut?JSON.parse(localStorage.getItem("BALEDI_VU_"+c.slug))||{}:{}; }catch(e){ _vu={}; }
+  try{ _champs=brut?JSON.parse(localStorage.getItem("BALEDI_CHAMPS_"+c.slug))||{}:{}; }catch(e){ _champs={}; }
+  const d=documents(); for(const k in d) if(!_champs[k]&&_vu[k]===sceau(k,d[k])) noterChamps(k,d[k]);
   _charge=true;
 }
 const cleFin=()=>"BALEDI_FIN_"+slugEcole();
@@ -4602,6 +4716,12 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
     }});
   MODS.push({id:"modRelances",key:"relances",icon:"📲",title:"Relances des débiteurs",desc:"Message de rappel prêt à envoyer par WhatsApp.",view:"debtors_view",edit:"debtors_view",
     fields:[],cols:[],sort:function(){ return 0; },lib:function(r){ return r.mois||""; }});
+  /* droits propres à chaque module (les relances gardent leur règle) */
+  function droitMod(m,ops){ return m.id==="modRelances" || SECS.some(function(c){ return ops.some(function(o){ return droit(MODULES[m.key],c,o); }); }); }
+  function voir(m){ return can(m.view) && droitMod(m,["v"]); }
+  function droitEdit(m){ return m.id==="modNotes" || can(m.edit); } /* notes : le droit « Notes » suffit, sans pouvoir modifier les élèves */
+  function ecrire(m,ops){ return droitEdit(m) && droitMod(m,ops||["c","m","d"]); }
+  function exiger(m){ if(m.id!=="modNotes" && !requirePerm(m.edit)) return false; if(!droitMod(m,["c","m","d"])){ toast("🔒 Permission refusée pour "+(m.title||"ce module"),true); return false; } return true; }
   var Q={};
   var st=document.createElement("style"); st.textContent=".nav-item.mod-cache{height:0!important;min-height:0!important;padding:0!important;margin:0!important;border:0!important;overflow:hidden;opacity:0;pointer-events:none}"; document.head.appendChild(st);
   function M(k){ var s=DB.settings; if(!s.modules||typeof s.modules!=="object") s.modules={}; if(!Array.isArray(s.modules[k])) s.modules[k]=[]; return s.modules[k]; }
@@ -4655,7 +4775,7 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
   }
   function relancesListe(){
     var c=relCfg(), out=[];
-    DB.students.forEach(function(x){
+    actifs().forEach(function(x){
       if(c.section && x.section!==c.section) return;
       var prog=minervalProgress(x), reason="";
       if(c.type==="month"){ if(!isMinervalPaid(x.id,c.mois)) reason="Non payé "+c.mois; }
@@ -4811,7 +4931,7 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
   function titreSaisie(){ var e=etatSaisie(); return e.mat&&e.per?labelClasse(e.cl)+" · "+e.mat.matiere+" · "+e.per.nom:""; }
   function saisieHtml(){
     var e=etatSaisie(); if(!e.cls.length) return '<p style="padding:14px;color:#64748b">Définissez d\u2019abord les matières de vos classes, dans la vue « Matières ».</p>';
-    var canE=can("students_edit"), sel=function(k,list,cur,lab){ return '<select data-sn="'+k+'" style="flex:1;min-width:130px">'+list.map(function(x){ return '<option value="'+escAttr(x.v)+'" '+(x.v===cur?'selected':'')+'>'+esc(x.t)+'</option>'; }).join("")+'</select>'; };
+    var canE=SECS.some(function(c){ return droit("notes",c,"c")||droit("notes",c,"m"); }), sel=function(k,list,cur,lab){ return '<select data-sn="'+k+'" style="flex:1;min-width:130px">'+list.map(function(x){ return '<option value="'+escAttr(x.v)+'" '+(x.v===cur?'selected':'')+'>'+esc(x.t)+'</option>'; }).join("")+'</select>'; };
     var h='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">'+
       sel("cl",e.cls.map(function(k){ return {v:k,t:labelClasse(k)}; }),e.cl)+
       sel("mat",e.mats.map(function(r){ return {v:r.id,t:r.matiere}; }),e.mat&&e.mat.id)+
@@ -4832,7 +4952,7 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
     return '<table><thead><tr><th>Élève</th><th>Note / '+e.max+'</th></tr></thead><tbody>'+elevesClasse(e.cl).map(function(s){ var v=sv[String(s.id)]; return '<tr><td>'+esc(nomEleve(s))+'</td><td>'+esc(v==null?"":v)+'</td></tr>'; }).join("")+'</tbody></table>';
   }
   function enregistrerNotes(m){
-    if(!requirePerm(m.edit)) return;
+    if(!exiger(m)) return;
     var e=etatSaisie(); if(!e.mat||!e.per||!e.max){ toast("⚠️ Choisissez une matière évaluée à cette période.",true); return; }
     var notes={}, err="";
     [].forEach.call(document.querySelectorAll("#"+m.id+"Body [data-note]"),function(i){
@@ -4881,7 +5001,7 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
     if(enResultats(m)){ el.innerHTML=resultatsHtml(); return; }
     if(enBulletins(m)){ el.innerHTML=bulletinsHtml(); return; }
     var mm=cible(m), rows=lignes(mm);
-    el.innerHTML=rows.length?tableHtml(mm,rows,can(mm.edit)):'<p style="padding:14px;color:#64748b">Aucun enregistrement.</p>';
+    el.innerHTML=rows.length?tableHtml(mm,rows,ecrire(mm)):'<p style="padding:14px;color:#64748b">Aucun enregistrement.</p>';
   }
   function imprimer(m){
     if(enBulletins(m)){ imprimerBulletins(false); return; }
@@ -4916,13 +5036,13 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
   }
   function rendre(m){
     var sec=document.getElementById(m.id); if(!sec) return;
-    if(!can(m.view)){ sec.innerHTML='<div class="panel" style="padding:18px">🔒 Accès non autorisé.</div>'; return; }
-    sec.innerHTML='<div class="page-head"><div><h1>'+m.icon+' '+esc(m.title)+'</h1><p>'+esc(m.desc)+'</p></div><div class="actions"><button class="btn light" data-act="back">← Classes</button> <button class="btn light" data-act="print">🖨️ Imprimer</button> '+(can(m.edit)&&m.listes?'<button class="btn light" data-act="listes">⚙️ Listes</button> ':'')+(can(m.edit)&&m.periodes?'<button class="btn light" data-act="periodes">⚙️ Périodes</button> ':'')+(can(m.edit)&&!enSaisie(m)&&!enBulletins(m)&&!enRelances(m)?'<button class="btn" data-act="add">＋ Ajouter</button>':'')+'</div></div>'+
+    if(!voir(m)){ sec.innerHTML='<div class="panel" style="padding:18px">🔒 Accès non autorisé.</div>'; return; }
+    sec.innerHTML='<div class="page-head"><div><h1>'+m.icon+' '+esc(m.title)+'</h1><p>'+esc(m.desc)+'</p></div><div class="actions"><button class="btn light" data-act="back">← Classes</button> <button class="btn light" data-act="print">🖨️ Imprimer</button> '+(ecrire(m)&&m.listes?'<button class="btn light" data-act="listes">⚙️ Listes</button> ':'')+(ecrire(m)&&m.periodes&&can("settings_edit")?'<button class="btn light" data-act="periodes">⚙️ Périodes</button> ':'')+(ecrire(m,["c"])&&!enSaisie(m)&&!enBulletins(m)&&!enRelances(m)?'<button class="btn" data-act="add">＋ Ajouter</button>':'')+'</div></div>'+
       '<div class="panel">'+barre(m)+'<div id="'+m.id+'Body" style="overflow-x:auto"></div></div>';
     body(m);
   }
   function editerPeriodes(m){
-    if(!requirePerm(m.edit)) return;
+    if(!exiger(m)) return;
     var rows=PER().map(function(q){ return {id:q.id,nom:q.nom,exam:!!q.exam,sem:q.sem||""}; });
     openModal("⚙️ Périodes et examens",'<form id="modForm"><p style="margin:0 0 10px;color:#64748b;font-size:13px">Ajoutez, retirez ou renommez les périodes et les examens, dans l\u2019ordre de l\u2019année. Cochez « Examen » pour un examen. Les lignes qui ont le même « Semestre » (par exemple « 1er semestre ») sont regroupées pour calculer les résultats du semestre. Laissez vide pour ne pas les regrouper. Retirer une période n\u2019efface rien.</p><div id="perBox"></div>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><button type="button" class="btn light" id="perAdd">＋ Ajouter</button><button type="button" class="btn light" id="perDef">Valeurs de départ</button></div>'+
@@ -4947,7 +5067,7 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
     };
   }
   function editerListes(m){
-    if(!requirePerm(m.edit)) return;
+    if(!exiger(m)) return;
     var html='<form id="modForm"><p style="margin:0 0 10px;color:#64748b;font-size:13px">Une ligne par élément. Vous pouvez ajouter, retirer ou renommer. Les enregistrements déjà saisis ne changent pas. Si vous videz une liste, les valeurs de départ reviennent.</p>'+
       m.listes.map(function(x){ return '<div class="field"><label>'+esc(x[1])+'</label><textarea name="'+x[0]+'" rows="7">'+esc(L(x[0]).join("\n"))+'</textarea></div>'; }).join("")+
       '<div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn light" id="modCancel">Annuler</button><button class="btn" type="submit">Enregistrer</button></div></form>';
@@ -4968,7 +5088,7 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
     };
   }
   function formulaire(m,id){
-    if(!requirePerm(m.edit)) return;
+    if(!exiger(m)) return;
     var r=id?(M(m.key).find(function(x){return x.id===id})||{}):{};
     var eleves=DB.students.slice().sort(function(a,b){return nomEleve(a).localeCompare(nomEleve(b))});
     var classes=[]; DB.students.forEach(function(s){ if(s.classe && classes.indexOf(s.classe)<0) classes.push(s.classe); });
@@ -5028,18 +5148,18 @@ window.BALEDI_BOOTSTRAP_PROMISE = (async function bootstrap(){
         if(a==="listes"){ editerListes(m); return; }
         if(a==="periodes"){ editerPeriodes(m); return; }
         var mm=cible(m); if(a==="add") formulaire(mm); else if(a==="edit") formulaire(mm,id);
-        else if(a==="del"){ if(!requirePerm(mm.edit)) return; var arr=M(mm.key), i=arr.findIndex(function(x){return x.id===id}); if(i<0) return; if(mm.garde){ var gg=mm.garde(arr[i]); if(gg){ toast("⚠️ "+gg,true); return; } } var lib=mm.lib(arr[i]); if(!confirm("Supprimer « "+lib.trim()+" » ?")) return; arr.splice(i,1); try{ audit("Suppression "+mm.title+" : "+lib); }catch(x){} save(); toast("🗑️ Supprimé"); } });
+        else if(a==="del"){ if(!exiger(mm)) return; var arr=M(mm.key), i=arr.findIndex(function(x){return x.id===id}); if(i<0) return; if(mm.garde){ var gg=mm.garde(arr[i]); if(gg){ toast("⚠️ "+gg,true); return; } } var lib=mm.lib(arr[i]); if(!confirm("Supprimer « "+lib.trim()+" » ?")) return; arr.splice(i,1); try{ audit("Suppression "+mm.title+" : "+lib); }catch(x){} save(); toast("🗑️ Supprimé"); } });
       s.addEventListener("change",function(e){ var t=e.target; if(t.getAttribute("data-vue")){ Q.vue=t.value; rendre(m); } else if(t.getAttribute("data-cl")){ Q.cl=t.value; body(m); } else if(t.getAttribute("data-vued")){ Q.vueD=t.value; rendre(m); } else if(t.getAttribute("data-vueb")){ Q.vueB=t.value; rendre(m); } else if(t.getAttribute("data-vuen")){ Q.vueN=t.value; Q.dirtyN=false; rendre(m); } else if(t.getAttribute("data-sn")){ changerSaisie(m,t); } else if(t.getAttribute("data-rc")){ Q.rc=t.value; Q.rcol=""; rendre(m); } else if(t.getAttribute("data-rcol")){ Q.rcol=t.value; rendre(m); } else if(t.getAttribute("data-bc")){ Q.bc=t.value; Q.be=""; rendre(m); } else if(t.getAttribute("data-be")){ Q.be=t.value; rendre(m); } else if(t.getAttribute("data-rel")){ Q["rel_"+t.getAttribute("data-rel")]=t.value; rendre(m); } });
       s.addEventListener("click",function(e){ var w=e.target.closest("[data-wa]"); if(!w) return; var sid=w.getAttribute("data-wa"), mo=w.getAttribute("data-mois"); setTimeout(function(){ marquerRelance(sid,mo); },80); });
       s.addEventListener("input",function(e){ if(e.target.getAttribute("data-q")){ Q[m.id]=e.target.value; body(m); } else if(e.target.getAttribute("data-note")!==null){ Q.dirtyN=true; } });
       sec0.parentNode.appendChild(s);
     });
   }
-  function acces(){ MODS.forEach(function(m){ var b=document.querySelector('.nav-item[data-page="'+m.id+'"]'); if(b) b.style.display=can(m.view)?"":"none"; }); }
+  function acces(){ MODS.forEach(function(m){ var b=document.querySelector('.nav-item[data-page="'+m.id+'"]'); if(b) b.style.display=voir(m)?"":"none"; }); }
   function panneauClasses(){
     var sec=document.getElementById("classes"); if(!sec) return;
     var old=document.getElementById("modsClasses"); if(old) old.remove();
-    var ok=MODS.filter(function(m){ return can(m.view); }); if(!ok.length) return;
+    var ok=MODS.filter(function(m){ return voir(m); }); if(!ok.length) return;
     var d=document.createElement("div"); d.id="modsClasses"; d.className="panel"; d.style.marginTop="14px";
     d.innerHTML='<h3 style="margin:0 0 4px">🧰 Outils de l\u2019établissement</h3><p style="margin:0 0 12px;color:#64748b;font-size:13px">Horaires, discipline, bibliothèque et stock.</p><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"></div>';
     ok.forEach(function(m){ var b=document.createElement("button"); b.type="button"; b.className="btn light"; b.textContent=m.icon+" "+m.title; b.style.cssText="padding:14px 8px;text-align:center"; b.onclick=function(){ showPage(m.id); }; d.lastChild.appendChild(b); });
@@ -5228,7 +5348,7 @@ window.afficherAideMotDePasse=async function(e){
 (function(){
 var F=["Préfet","Directeur ou directrice","Directeur des études","Directeur de discipline","Secrétaire","Comptable","Enseignant"];
 var MPS=["M","P","S"], T=["M","P","S","X"], C=["X"], NS={M:"Mat.",P:"Prim.",S:"Sec.",X:"École"};
-var MODS=[["eleves","Élèves / inscription",MPS],["paiements","Paiements",MPS],["frais","Frais",MPS],["presences_eleves","Présences élèves",MPS],["notes","Notes",T],["discipline","Discipline",T],["horaires","Horaires",T],["bibliotheque","Bibliothèque",T],["relances","Relances",T],["depenses","Dépenses",C],["caisse","Caisse",C],["employes","Personnel",C],["presences_personnel","Présences personnel",C],["stock","Stock",C],["taches","Tâches",C],["calendrier","Calendrier",C],["options","Options",C],["corbeille","Corbeille",C],["audit","Journal",C],["parametres","Paramètres",C]];
+var MODS=[["eleves","Élèves / inscription",MPS],["paiements","Paiements",MPS],["frais","Frais",MPS],["presences_eleves","Présences élèves",MPS],["departs","Départs (Ajouter = confirmer un abandon)",MPS],["arrivees","Premier mois à payer (Ajouter = choisir)",MPS],["notes","Notes",T],["discipline","Discipline",T],["horaires","Horaires",T],["bibliotheque","Bibliothèque",T],["relances","Relances",T],["depenses","Dépenses",C],["caisse","Caisse",C],["employes","Personnel",C],["presences_personnel","Présences personnel",C],["stock","Stock",C],["taches","Tâches",C],["calendrier","Calendrier",C],["options","Options",C],["corbeille","Corbeille",C],["audit","Journal",C],["parametres","Paramètres",C]];
 var OPS=[["v","Voir"],["c","Ajouter"],["m","Modifier"],["d","Supprimer"],["a","Administrer"]];
 var membres={}, droits={}, edite=null, $u=function(i){return document.getElementById(i);};
 var chemin=function(){ return "ecoles/"+slugEcole()+"/membres"; };
@@ -5262,6 +5382,9 @@ async function action(e){
       var nom=$u("uNom").value.trim(), email=$u("uMail").value.trim().toLowerCase(), adm=$u("uAdm").checked;
       if(!nom||!/^\S+@\S+\.\S+$/.test(email)) return toast("Nom et e-mail valides requis",true);
       var dr=JSON.parse(JSON.stringify(droits)); dr.parametres={X:Object.assign({},(dr.parametres||{}).X,{v:true})}; dr.audit={X:Object.assign({},(dr.audit||{}).X,{c:true})};
+      /* qui voit les élèves ou les paiements doit aussi voir les départs et les prises en charge */
+      MPS.forEach(function(s){ var a=(dr.arrivees||{})[s]; if(a&&a.c) a.m=true; });
+      MPS.forEach(function(s){ if(["eleves","paiements","presences_eleves","departs","arrivees"].some(function(c){ return ((dr[c]||{})[s]||{}).v; })) ["departs","priseencharge","arrivees"].forEach(function(c){ (dr[c]=dr[c]||{})[s]=Object.assign({},dr[c][s],{v:true}); }); });
       var fiche={role:adm?"Administrateur":"Utilisateur",fonction:$u("uFonc").value.trim()||"Utilisateur",actif:edite?!!membres[edite].actif:true,email:email,nom:nom,droits:adm?null:dr};
       b.disabled=true;
       if(edite) await cloud(chemin()+"/"+edite,"PUT",fiche);
@@ -5315,9 +5438,10 @@ function marquer(){
     if(i.dataset.paye){ i.checked=false; i.disabled=false; delete i.dataset.paye; l.classList.remove("paye"); }
     if(!el) return;
     var verse=paiementsDe(el.id).some(function(p){return p.type===TYPE_MINERVAL&&p.month===i.value;});
-    if(!verse) return;
+    var du=estDu(el,i.value);
+    if(!verse&&du) return;
     var f=feeFor(el,i.value), n=document.createElement("small");
-    if(isMinervalPaid(el.id,i.value)){ i.checked=true; i.disabled=true; i.dataset.paye="1"; l.classList.add("paye"); n.textContent="Payé ✓"; }
+    if(isMinervalPaid(el.id,i.value)){ i.checked=true; i.disabled=true; i.dataset.paye="1"; l.classList.add("paye"); n.textContent=du||verse?"Payé ✓":(MONTHS.indexOf(i.value)<rangArrivee(el.id)?"Avant l’arrivée":departDe(el.id)?"Parti":"Pris en charge"); }
     else n.textContent="Reste "+money(resteMinerval(el,i.value))+" "+f.currency;
     l.appendChild(n);
   });
@@ -5420,7 +5544,7 @@ var suivante=function(s){ var l=CLASSES[s.section], i=l.indexOf(s.classe); if(i<
 var sec=document.getElementById("classes"), box=document.createElement("details"), choix={}; box.className="panel"; box.style.marginBottom="14px";
 if(sec) sec.insertBefore(box,sec.firstChild);
 var groupe=function(s){return s.section+" "+s.classe+(s.option?" "+s.option:"");};
-function defaut(s,seuil){ var m=moyenne(s); return {d:m!==null&&m<seuil?"R":(suivante(s)?"A":"Q"),o:s.option||"",m:m}; }
+function defaut(s,seuil){ var m=moyenne(s); return {d:departDe(s.id)?"Q":m!==null&&m<seuil?"R":(suivante(s)?"A":"Q"),o:s.option||"",m:m}; }
 function passage(){
   var u=moi(); box.style.display=u&&u.role==="Administrateur"?"":"none"; if(box.style.display) return;
   var seuil=Number(DB.settings.seuil)||50, noms=[]; DB.students.forEach(function(s){ if(noms.indexOf(groupe(s))<0) noms.push(groupe(s)); if(!choix[s.id]) choix[s.id]=defaut(s,seuil); });
@@ -5441,7 +5565,7 @@ box.onclick=async function(e){ if(e.target.id!=="paOk") return;
   neuve=(prompt("Nouvelle année scolaire :",neuve)||"").trim(); if(!neuve||neuve===an) return;
   if(!confirm("Passer à "+neuve+" ? Les paiements de "+an+" seront archivés. Tous les autres appareils doivent avoir tout envoyé.")) return;
   e.target.disabled=true;
-  var copie={annee:an,date:today(),eleves:DB.students,paiements:DB.payments,frais:DB.fees,notes:(DB.settings.modules||{}).notes||[],dettes:DB.settings.dettes||{}};
+  var copie={annee:an,date:today(),departs:(DB.settings.modules||{}).departs||[],prisesEnCharge:(DB.settings.modules||{}).priseencharge||[],arrivees:(DB.settings.modules||{}).arrivees||[],eleves:DB.students,paiements:DB.payments,frais:DB.fees,notes:(DB.settings.modules||{}).notes||[],dettes:DB.settings.dettes||{}};
   try{ await cloud("ecoles/"+slugEcole()+"/s/X/archives/"+cle(an||today()),"PUT",copie); }catch(x){ e.target.disabled=false; return toast("Archive impossible : rien n'a été changé",true); }
   var a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([JSON.stringify(copie)],{type:"application/json"})); a.download="BALEDI_archive_"+an+".json"; a.click();
   var dettes={}, garde=[];
@@ -5453,7 +5577,7 @@ box.onclick=async function(e){ if(e.target.id!=="paOk") return;
     var l=Object.keys(somme).map(function(dev){return {an:an,dev:dev,montant:somme[dev]};}); if(l.length) dettes[s.id]=l;
     var n=c.d==="A"&&suivante(s), x=Object.assign({},s); delete x._cl; if(n){ x.section=n.section; x.classe=n.classe; x.option=isClassWithOption(n.section,n.classe)?c.o:""; } garde.push(x); });
   DB.students=garde; DB.payments=[]; DB.settings.dettes=dettes; DB.settings.prixEleve={}; DB.settings.etatSoldes={}; DB.settings.year=neuve;
-  if(DB.settings.modules) DB.settings.modules.notes=[]; Object.keys(DB.fees).forEach(function(k){ delete DB.fees[k].hist; });
+  if(DB.settings.modules){ DB.settings.modules.notes=[]; DB.settings.modules.departs=[]; DB.settings.modules.arrivees=[]; (DB.settings.modules.priseencharge||[]).forEach(function(p){ p.depuis=MONTHS[0]; }); } Object.keys(DB.fees).forEach(function(k){ delete DB.fees[k].hist; });
   choix={}; audit("Passage d'année "+an+" → "+neuve); save(); toast("Passage effectué. Gardez la page ouverte jusqu'à « tout est envoyé ».");
 };
 /* journal d'audit partagé */
@@ -5470,6 +5594,142 @@ async function journal(){ var u=moi(); jb.style.display=u&&(u.role==="Administra
   catch(e){ jb.innerHTML="<p>Journal partagé disponible avec Internet.</p>"; } }
 var av=window.renderPage; window.renderPage=function(id){ var r=av.apply(this,arguments); if(id==="classes") passage(); if(id==="audit") journal(); return r; };
 document.addEventListener("click",function(e){ var p=e.target.closest("[data-page]"); if(!p) return; var id=p.getAttribute("data-page"); if(id==="classes") passage(); if(id==="audit") journal(); });
+})();
+</script>
+<script>
+/* BALEDI : départs, prises en charge, alertes et prévision */
+(function(){
+var moi=function(){ return window.BALEDI_AUTH&&window.BALEDI_AUTH.current(); };
+var admin=function(){ var u=moi(); return !!u&&u.role==="Administrateur"; };
+var chef=function(){ var u=moi(); return !!u&&(u.role==="Administrateur"||u.role==="Directeur"); };
+var peutDepart=function(s){ return admin()||droit("departs",LETTRE[s.section],"c")||droit("departs",LETTRE[s.section],"m"); };
+var eleve=function(id){ return DB.students.find(function(x){ return String(x.id)===String(id); }); };
+var liste=function(k){ var s=DB.settings; if(!s.modules) s.modules={}; if(!Array.isArray(s.modules[k])) s.modules[k]=[]; return s.modules[k]; };
+var fr=function(d){ return String(d||"").split("-").reverse().join("/"); };
+var opts=function(l,v){ return l.map(function(x){ return "<option"+(x===v?" selected":"")+">"+esc(x)+"</option>"; }).join(""); };
+var fin=function(){ _st=null; save(); closeModal(); };
+window.mention=function(id){ var d=departDe(id), p=pecDe(id), b=function(t,c){ return ' <span class="badge '+c+'">'+esc(t)+'</span>'; };
+  return d?b({"Abandon":"Abandonné","Décès":"Décédé","Transfert":"Transféré","Exclusion":"Exclu"}[d.type]||d.type,"bad"):(p?b("Pris en charge","info"):"")+(etatImpaye(id)?b("Frais État impayés","warn"):""); };
+window.boutonsStatut=function(s){ var id=Number(s.id), d=departDe(s.id), p=pecDe(s.id), h="";
+  if(d){ h+='<p style="width:100%;margin:0">Parti le '+esc(fr(d.date))+(d.motif?" : "+esc(d.motif):"")+" (confirmé par "+esc(d.par)+")</p>";
+    if(admin()) h+='<button class="btn light" onclick="reintegrer('+id+')">↩ Réintégrer</button>'; }
+  else if(peutDepart(s)) h+='<button class="btn danger" onclick="departForm('+id+')">🚪 Départ</button>';
+  if(!d&&peutArrivee(s)) h+='<button class="btn light" onclick="arriveeForm('+id+')">📅 Premier mois : '+esc(MONTHS[rangArrivee(s.id)])+'</button>';
+  if(admin()&&!d) h+='<button class="btn light" onclick="pecForm('+id+')">🎓 '+(p?"Retirer la prise en charge":"Prise en charge")+'</button>';
+  return h; };
+window.departForm=function(id){ var s=eleve(id); if(!s||!peutDepart(s)) return toast("🔒 Permission refusée",true);
+  openModal("🚪 Départ : "+esc(nameOf(s)),'<form id="depForm"><div class="form-grid"><div class="field"><label>Type</label><select name="type">'+opts(["Abandon","Transfert","Exclusion","Décès"])+'</select></div><div class="field"><label>Date du départ</label><input type="date" name="date" value="'+today()+'" max="'+today()+'" required></div><div class="field full"><label>Motif</label><input name="motif" required></div></div><p class="mini">Les paiements restent dans les recettes. L’élève sort des appels, des impayés et des relances.</p><div class="modal-actions"><button type="button" class="btn light" onclick="closeModal()">Annuler</button><button class="btn danger">Confirmer le départ</button></div></form>');
+  document.getElementById("depForm").onsubmit=function(e){ e.preventDefault(); var x=Object.fromEntries(new FormData(e.target)), u=moi();
+    if(!x.motif.trim()) return toast("Indiquez le motif",true);
+    if(!confirm("Confirmer : "+nameOf(s)+" — "+x.type+" le "+fr(x.date)+" ?")) return;
+    if(!departDe(s.id)) liste("departs").push({id:String(s.id),eleve:String(s.id),type:x.type,date:x.date,motif:x.motif.trim(),par:u.name||u.username,le:today()});
+    audit("Départ ("+x.type+") : "+nameOf(s)+" — "+x.motif.trim()); notifAdd("Départ d’élève",nameOf(s)+" : "+x.type+" le "+fr(x.date)); fin(); toast("Départ enregistré"); }; };
+window.reintegrer=function(id){ var s=eleve(id); if(!s||!admin()) return; if(!confirm("Réintégrer "+nameOf(s)+" ?")) return;
+  DB.settings.modules.departs=liste("departs").filter(function(x){ return String(x.eleve)!==String(id); }); audit("Réintégration : "+nameOf(s)); fin(); toast("Élève réintégré"); };
+window.pecForm=function(id){ var s=eleve(id); if(!s||!admin()) return;
+  if(pecDe(s.id)){ if(!confirm("Retirer la prise en charge de "+nameOf(s)+" ? Les mois non payés redeviendront dus.")) return;
+    DB.settings.modules.priseencharge=liste("priseencharge").filter(function(x){ return String(x.eleve)!==String(id); }); audit("Fin de prise en charge : "+nameOf(s)); fin(); return toast("Prise en charge retirée"); }
+  openModal("🎓 Prise en charge : "+esc(nameOf(s)),'<form id="pecF"><div class="form-grid"><div class="field"><label>Motif</label><select name="motif">'+opts(["Enfant du promoteur","Enfant d’enseignant","Orphelin","Autre"])+'</select></div><div class="field"><label>À partir du mois</label><select name="depuis">'+opts(MONTHS,MONTHS[0])+'</select></div></div><p class="mini">Minerval entièrement pris en charge. Les frais de l’État restent à payer.</p><div class="modal-actions"><button type="button" class="btn light" onclick="closeModal()">Annuler</button><button class="btn">Accorder</button></div></form>');
+  document.getElementById("pecF").onsubmit=function(e){ e.preventDefault(); var x=Object.fromEntries(new FormData(e.target)), u=moi();
+    liste("priseencharge").push({id:String(s.id),eleve:String(s.id),motif:x.motif,depuis:x.depuis,par:u.name||u.username,le:today()});
+    audit("Prise en charge ("+x.motif+") : "+nameOf(s)); fin(); toast("Prise en charge accordée"); }; };
+/* élèves absents depuis 2 semaines sans retour */
+function absents(){ var m={}; DB.studentPresence.forEach(function(p){ (m[p.studentId]=m[p.studentId]||[]).push(p); });
+  return actifs().filter(function(s){ var l=(m[s.id]||[]).slice().sort(function(a,b){ return String(b.date).localeCompare(String(a.date)); }), n=0;
+    while(n<l.length&&l[n].status==="Absent") n++;
+    return n>=5&&(new Date(l[0].date)-new Date(l[n-1].date))/864e5>=11; }); }
+var ligne=function(s,t){ return '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><b>'+esc(nameOf(s))+'</b> · '+esc(s.section+" "+classeDisplay(s))+mention(s.id)+'<div class="mini">'+t+'</div><button class="btn light small" onclick="closeModal();studentProfile('+Number(s.id)+')">Fiche</button></div>'; };
+/* ce que doit encore un élève parti (aucune dette après un décès) */
+function dette(s){ var d=departDe(s.id), r={}; if(!d||d.type==="Décès") return r;
+  var plus=function(c,v){ if(v>0.001) r[c]=(r[c]||0)+v; };
+  MONTHS.forEach(function(m){ var f=feeFor(s,m); if(f.minerval>0&&!isMinervalPaid(s.id,m)) plus(f.currency,resteMinerval(s,m)); });
+  var f=getFee(s.section,s.classe,s.option); [[1,f.etat1,TYPE_ETAT_1],[2,f.etat2,TYPE_ETAT_2]].forEach(function(t){ if(t[1]>0&&!isEtatPaid(s.id,t[0])) plus(f.etatCurrency,t[1]-totalVerse(paiementsDe(s.id).filter(function(p){ return p.type===t[2]; }),f.etatCurrency)); });
+  return r; }
+var somme=function(o){ var k=Object.keys(o).filter(function(c){ return o[c]>0.001; }); return k.length?k.map(function(c){ return money(Math.round(o[c]*100)/100)+" "+c; }).join(" + "):"0"; };
+window.voirAbsents=function(){ openModal("À vérifier : absences",'<p class="mini">Absents depuis 2 semaines. Contactez la famille, puis confirmez le départ si nécessaire.</p>'+absents().map(function(s){ return ligne(s,esc(s.tel||"Pas de numéro")); }).join("")); };
+window.voirDeparts=function(){ openModal("Départs d’élèves",liste("departs").slice().reverse().map(function(d){ var s=eleve(d.eleve); if(!s) return ""; return ligne(s,esc(fr(d.date)+" · "+d.motif+" · confirmé par "+d.par)+"<br>Déjà payé : "+money(paidBy(s.id))+" USD · Dette : "+somme(dette(s))); }).join("")||"<p>Aucun départ.</p>"); };
+window.alertesEleves=function(){ var h=[], a=absents().length, n=liste("departs").filter(function(d){ return eleve(d.eleve); }).length;
+  var boite=function(f,i,t){ return '<div class="alert-box warn" onclick="'+f+'()"><span class="alert-icon">'+i+'</span><div class="alert-text">'+t+'</div><span>→</span></div>'; };
+  if(a) h.push(boite("voirAbsents","🔎","<b>"+a+" élève(s)</b> à vérifier : absents depuis 2 semaines"));
+  if(n&&chef()) h.push(boite("voirDeparts","🚪","<b>"+n+" départ(s)</b> d’élèves cette année"));
+  [1,2].forEach(function(k){ var q=retards(k).length; if(q) h.push('<div class="alert-box danger" onclick="voirEtat('+k+')"><span class="alert-icon">🏛️</span><div class="alert-text"><b>'+q+' élève(s)</b> : frais de l’État, '+NOM[k]+' en retard</div><span>→</span></div>'); });
+  return h; };
+/* premier mois à payer */
+var peutArrivee=function(s){ return admin()||droit("arrivees",LETTRE[s.section],"c")||droit("arrivees",LETTRE[s.section],"m"); };
+window.peutArrivee=peutArrivee;
+window.champArrivee=function(){ var u=moi(); if(!(admin()||["M","P","S"].some(function(c){ return droit("arrivees",c,"c"); }))) return "";
+  return '<div class="field"><label>Premier mois à payer</label><select name="premierMois">'+opts(MONTHS,MONTHS[0])+'</select></div>'; };
+window.noterArrivee=function(id,mois){ var s=eleve(id); if(!s||!peutArrivee(s)){ toast("🔒 Premier mois non enregistré : droit manquant pour cette section",true); return; }
+  var u=moi(), x=liste("arrivees").find(function(a){ return String(a.eleve)===String(id); });
+  if(!x){ x={id:String(id),eleve:String(id)}; liste("arrivees").push(x); }
+  x.mois=mois; x.par=u.name||u.username; x.le=today(); _st=null; audit("Premier mois à payer : "+nameOf(s)+" — "+mois); };
+window.arriveeForm=function(id){ var s=eleve(id); if(!s||!peutArrivee(s)) return toast("🔒 Permission refusée",true);
+  openModal("📅 Premier mois : "+esc(nameOf(s)),'<form id="arrF"><div class="field"><label>Premier mois à payer</label><select name="mois">'+opts(MONTHS,MONTHS[rangArrivee(s.id)])+'</select></div><p class="mini">Le minerval des mois d’avant n’est pas dû. Les frais de l’État restent à payer.</p><div class="modal-actions"><button type="button" class="btn light" onclick="closeModal()">Annuler</button><button class="btn">Enregistrer</button></div></form>');
+  document.getElementById("arrF").onsubmit=function(e){ e.preventDefault(); noterArrivee(s.id,new FormData(e.target).get("mois")); fin(); toast("Enregistré"); }; };
+/* frais de l'État : obligatoires, avec une date limite fixée par l'école */
+var NOM={1:"1ère tranche",2:"2ème tranche"};
+var duEtat=function(s,k){ var f=getFee(s.section,s.classe,s.option); return (k===1?f.etat1:f.etat2)>0&&!isEtatPaid(s.id,k); };
+window.etatImpaye=function(id){ var s=eleve(id); return !!s&&!departDe(id)&&can("payments_view")&&(duEtat(s,1)||duEtat(s,2)); };
+var limite=function(k){ return (DB.settings.dateEtat||{})["t"+k]||""; };
+function retards(k){ return limite(k)&&limite(k)<today()&&can("payments_view")?actifs().filter(function(s){ return duEtat(s,k); }):[]; }
+var resteEtat=function(s,k){ var f=getFee(s.section,s.classe,s.option), ty=k===1?TYPE_ETAT_1:TYPE_ETAT_2; return money(Math.round(Math.max(0,(k===1?f.etat1:f.etat2)-totalVerse(paiementsDe(s.id).filter(function(p){ return p.type===ty; }),f.etatCurrency))*100)/100)+" "+f.etatCurrency; };
+var numero=function(tel){ var ind=String(((DB.settings.modules||{}).reglages||{}).indicatif||"243"), n=String(tel||"").replace(/\D/g,"").replace(/^00/,"");
+  if(n.charAt(0)==="0") n=ind+n.slice(1); else if(n.length===9) n=ind+n; return n.length>=10&&n.length<=15?n:""; };
+window.voirEtat=function(k){ openModal("Frais de l’État : "+NOM[k],'<p class="mini">Date limite : '+esc(fr(limite(k)))+'</p>'+retards(k).map(function(s){
+  var n=numero(s.tel), msg="Bonjour, les frais de l’État ("+NOM[k]+") de "+nameOf(s)+" ("+s.section+" "+classeDisplay(s)+") ne sont pas soldés. Reste : "+resteEtat(s,k)+". Date limite : "+fr(limite(k))+". Merci. "+(DB.settings.school||"");
+  return ligne(s,"Reste "+esc(resteEtat(s,k))+" · "+esc(s.tel||"Pas de numéro")+(n?' <a class="btn light small" target="_blank" rel="noopener" style="text-decoration:none" href="https://wa.me/'+n+'?text='+encodeURIComponent(msg)+'">💬 Rappel</a>':"")); }).join("")); };
+window.renderDatesEtat=function(){ var form=document.getElementById("feesForm"); if(!form) return; var box=document.getElementById("datesEtat");
+  if(!box){ box=document.createElement("div"); box.id="datesEtat"; box.style.marginBottom="16px"; form.parentNode.insertBefore(box,form); }
+  var ok=can("settings_edit"), champ=function(k){ return '<div class="field"><label>Date limite, '+NOM[k]+'</label><input type="date" id="dateEtat'+k+'" value="'+escAttr(limite(k))+'"'+(ok?"":" disabled")+'></div>'; };
+  box.innerHTML='<b>Frais de l’État : dates limites</b><div class="form-grid">'+champ(1)+champ(2)+'</div>'+(ok?'<button type="button" class="btn" id="saveDatesEtat">✓ Enregistrer les dates</button>':"");
+  if(ok) document.getElementById("saveDatesEtat").onclick=function(){ DB.settings.dateEtat={t1:document.getElementById("dateEtat1").value,t2:document.getElementById("dateEtat2").value}; audit("Dates limites des frais de l’État modifiées"); save(); toast("Dates enregistrées"); }; };
+/* prévision */
+var mois=null, ouvert=false;
+function calcul(periode){
+  var classes={}, total={att:{},enc:{},reste:{},pec:{},etatAtt:{},etatEnc:{}}, sansPrix=0, nPec=0;
+  var plus=function(o,c,v){ if(v) o[c]=(o[c]||0)+v; };
+  DB.students.forEach(function(s){
+    var d=departDe(s.id), k=s.section+" · "+classeDisplay(s), c=classes[k]||(classes[k]={rang:SECTIONS.indexOf(s.section),n:0,pec:0,att:{},enc:{},reste:{}});
+    if(!d&&rangArrivee(s.id)<=MONTHS.indexOf(periode[periode.length-1])){ c.n++; if(pecDe(s.id)){ c.pec++; nPec++; } if(!(prixDe(s,periode[0]).minerval>0)) sansPrix++; }
+    periode.forEach(function(m){
+      var q=prixDe(s,m), du=estDu(s,m), l=paiementsDe(s.id).filter(function(p){ return p.type===TYPE_MINERVAL&&p.month===m; }), v=totalVerse(l,q.currency), att=du?q.minerval:v;
+      if(!du&&!d&&pecDe(s.id)&&MONTHS.indexOf(m)>=rangArrivee(s.id)) plus(total.pec,q.currency,q.minerval);
+      [c,total].forEach(function(o){ plus(o.att,q.currency,att); plus(o.enc,q.currency,v); plus(o.reste,q.currency,Math.max(0,att-v)); });
+    });
+    if(periode.length>1){ var f=getFee(s.section,s.classe,s.option), v=totalVerse(paiementsDe(s.id).filter(function(p){ return p.type===TYPE_ETAT_1||p.type===TYPE_ETAT_2; }),f.etatCurrency);
+      plus(total.etatAtt,f.etatCurrency,d?v:f.etat1+f.etat2); plus(total.etatEnc,f.etatCurrency,v); }
+  });
+  return {classes:classes,total:total,sansPrix:sansPrix,nPec:nPec};
+}
+var enUSD=function(o){ return money(Math.round(((o.USD||0)+(o.CDF||0)/(Number(DB.settings.rate)||2850))*100)/100)+" USD"; };
+function tableau(titre,r){
+  var td='<td style="padding:6px 3px;white-space:nowrap;text-align:right;border-bottom:1px solid var(--line)">', noms=Object.keys(r.classes).sort(function(a,b){ return r.classes[a].rang-r.classes[b].rang||a.localeCompare(b); });
+  var rangee=function(nom,sous,x){ return '<tr><td style="padding:6px 4px;border-bottom:1px solid var(--line)">'+nom+(sous?'<div class="mini">'+sous+'</div>':"")+'</td>'+td+somme(x.att)+'</td>'+td+somme(x.enc)+'</td>'+td+somme(x.reste)+'</td></tr>'; };
+  var h='<h4 style="margin:14px 0 6px">'+titre+'</h4><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11.5px"><tr><th style="text-align:left">Classe</th><th style="text-align:right;padding:0 3px">Attendu</th><th style="text-align:right;padding:0 3px">Encaissé</th><th style="text-align:right;padding:0 3px">Reste</th></tr>';
+  var sec=null, st=null;
+  var finSection=function(){ if(st) h+=rangee("<b>Total "+esc(sec)+"</b>","",st); };
+  noms.forEach(function(k){ var c=r.classes[k], s=SECTIONS[c.rang]; if(s!==sec){ finSection(); sec=s; st={att:{},enc:{},reste:{}}; }
+    ["att","enc","reste"].forEach(function(z){ for(var d in c[z]) st[z][d]=(st[z][d]||0)+c[z][d]; });
+    h+=rangee(esc(k),c.n+" élève(s)"+(c.pec?" · "+c.pec+" pris en charge":""),c); });
+  finSection();
+  h+=rangee("<b>Toute l’école</b>","",r.total)+"</table></div>";
+  if(r.total.att.CDF) h+='<p class="mini">Total en USD : attendu '+enUSD(r.total.att)+", encaissé "+enUSD(r.total.enc)+", reste "+enUSD(r.total.reste)+"</p>";
+  return h;
+}
+window.renderPrevision=function(){
+  var tdb=document.getElementById("dashboard"), box=document.getElementById("prevBox"); if(!tdb) return;
+  if(!box){ box=document.createElement("details"); box.id="prevBox"; box.className="panel"; box.style.cssText="margin-top:16px;padding:14px"; var a=document.getElementById("alertBox"); a.parentNode.insertBefore(box,a.nextSibling);
+    box.addEventListener("toggle",function(){ if(box.open!==ouvert){ ouvert=box.open; window.renderPrevision(); } });
+    box.addEventListener("change",function(e){ if(e.target.id==="prevMois"){ mois=e.target.value; window.renderPrevision(); } }); }
+  box.style.display=chef()?"":"none"; if(!chef()) return;
+  var tete='<summary style="cursor:pointer;font-weight:700">💰 Prévision des minervals</summary>';
+  if(!ouvert){ box.innerHTML=tete; return; }
+  var m=mois||currentSchoolMonth(), r=calcul([m]), an=calcul(MONTHS), h=tete+'<p style="margin:10px 0 0">Mois : <select id="prevMois">'+opts(MONTHS,m)+'</select></p>';
+  if(r.sansPrix) h+='<p class="badge warn">'+r.sansPrix+' élève(s) sans prix : définissez les frais de leur classe</p>';
+  h+=tableau("Mois de "+m,r)+'<p class="mini">Prises en charge : '+an.nPec+" élève(s), "+somme(r.total.pec)+" ce mois, "+somme(an.total.pec)+" sur l’année.</p>"+tableau("Année "+esc(DB.settings.year||""),an);
+  h+='<p><b>Frais de l’État (année)</b><br><span class="mini">Attendu '+somme(an.total.etatAtt)+" · encaissé "+somme(an.total.etatEnc)+"</span></p>";
+  box.innerHTML=h;
+};
 })();
 </script>
 </body>
